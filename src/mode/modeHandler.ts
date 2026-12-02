@@ -35,7 +35,6 @@ import {
   CommandNumber,
   CommandQuitRecordMacro,
   CommandRegister,
-  DocumentContentChangeAction,
 } from './../actions/commands/actions';
 import {
   CommandBackspaceInInsertMode,
@@ -51,6 +50,7 @@ import { Register, RegisterMode } from './../register/register';
 import { RecordedState } from './../state/recordedState';
 import { VimState } from './../state/vimState';
 import { TextEditor } from './../textEditor';
+import { InternalSelectionsTracker } from './internalSelectionsTracker';
 import {
   DotCommandStatus,
   Mode,
@@ -61,7 +61,7 @@ import {
   isStatusBarMode,
   isVisualMode,
 } from './mode';
-import { OurSelectionsUpdate, hashSelections } from './ourSelectionsUpdates';
+import { DocumentContentChangeAction } from '../actions/commands/documentChange';
 
 interface IModeHandlerMap {
   get(editorId: Uri): ModeHandler | undefined;
@@ -87,25 +87,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
   private readonly handlerMap: IModeHandlerMap;
   private readonly remappers: Remappers;
 
-  /**
-   * Used internally to ignore selection changes that were performed by us.
-   * 'ignoreIntermediateSelections': set to true when running an action, during this time
-   * all selections change events will be ignored.
-   * 'ourSelectionsUpdates': keeps track of our selections that will trigger a selection change event
-   * so that we can ignore them.
-   */
-  public selectionsChanged = {
-    /**
-     * Set to true when running an action, during this time
-     * all selections change events will be ignored.
-     */
-    ignoreIntermediateSelections: false,
-    /**
-     * keeps track of our selections that will trigger a selection change event
-     * so that we can ignore them.
-     */
-    ourSelectionsUpdates: Array<OurSelectionsUpdate>(),
-  };
+  public internalSelectionsTracker = new InternalSelectionsTracker();
 
   /**
    * Was the previous mouse click past EOL
@@ -461,6 +443,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
     Logger.debug(`Handling key: ${printableKey}`);
 
     if (
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
       (key === SpecialKeys.TimeoutFinished ||
         this.vimState.recordedState.bufferedKeys.length > 0) &&
       this.vimState.recordedState.bufferedKeysTimeoutObj
@@ -515,10 +498,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
       // is disabled. This makes it possible to map zero without making it impossible
       // to type a count with a zero.
       const preventZeroRemap =
-        key === '0' &&
-        this.vimState.recordedState.actionsRun[
-          this.vimState.recordedState.actionsRun.length - 1
-        ] instanceof CommandNumber;
+        key === '0' && this.vimState.recordedState.actionsRun.at(-1) instanceof CommandNumber;
 
       // Check for remapped keys if:
       // 1. We are not currently performing a non-recursive remapping
@@ -542,21 +522,19 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
       this.vimState.recordedState.allowPotentialRemapOnFirstKey = true;
 
       if (!handledAsRemap) {
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
         if (key === SpecialKeys.TimeoutFinished) {
           // Remove the <TimeoutFinished> key and get the key before that. If the <TimeoutFinished>
           // key was the last key, then 'key' will be undefined and won't be sent to handle action.
           this.vimState.recordedState.commandList.pop();
-          key =
-            this.vimState.recordedState.commandList[
-              this.vimState.recordedState.commandList.length - 1
-            ];
+          key = this.vimState.recordedState.commandList.at(-1)!;
         }
         if (key !== undefined) {
           handledAsAction = await this.handleKeyAsAnAction(key);
         }
       }
     } catch (e) {
-      this.selectionsChanged.ignoreIntermediateSelections = false;
+      this.internalSelectionsTracker.stopIgnoringIntermediateSelections();
       if (e instanceof VimError) {
         StatusBar.displayError(this.vimState, e);
         this.vimState.recordedState = new RecordedState();
@@ -686,11 +664,10 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
     recordedState.actionsRunPressedKeys.push(...recordedState.actionKeys);
 
     let actionToRecord: BaseAction | undefined = action;
-    if (recordedState.actionsRun.length === 0) {
+    const lastAction = recordedState.actionsRun.at(-1);
+    if (lastAction === undefined) {
       recordedState.actionsRun.push(action);
     } else {
-      const lastAction = recordedState.actionsRun[recordedState.actionsRun.length - 1];
-
       const actionCanBeMergedWithDocumentChange =
         action instanceof CommandInsertInInsertMode ||
         action instanceof CommandBackspaceInInsertMode ||
@@ -760,7 +737,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
   }
 
   private async runAction(recordedState: RecordedState, action: IBaseAction): Promise<void> {
-    this.selectionsChanged.ignoreIntermediateSelections = true;
+    this.internalSelectionsTracker.startIgnoringIntermediateSelections();
 
     // We handle the end of selections different to VSCode. In order for VSCode to select
     // including the last character we will at the end of 'runAction' shift our stop position
@@ -1034,7 +1011,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
       };
     }
 
-    this.selectionsChanged.ignoreIntermediateSelections = false;
+    this.internalSelectionsTracker.stopIgnoringIntermediateSelections();
   }
 
   private async executeMovement(movement: BaseMovement): Promise<RecordedState> {
@@ -1425,7 +1402,7 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
         const combinedSelections: vscode.Selection[] = [];
         sel.forEach((s, i) => {
           if (i > 0) {
-            const previousSelection = combinedSelections[combinedSelections.length - 1];
+            const previousSelection = combinedSelections.at(-1)!;
             const overlap = s.intersection(previousSelection);
             if (overlap) {
               combinedSelections[combinedSelections.length - 1] = s.anchor.isBeforeOrEqual(s.active)
@@ -1450,26 +1427,10 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
       };
       selections = getSelectionsCombined(selections);
 
-      // Check if the selection we are going to set is different than the current one.
-      // If they are the same vscode won't trigger a selectionChangeEvent so we don't
-      // have to add it to the ignore selections.
-      const willTriggerChange =
-        selections.length !== this.vimState.editor.selections.length ||
-        selections.some(
-          (s, i) =>
-            !s.anchor.isEqual(this.vimState.editor.selections[i].anchor) ||
-            !s.active.isEqual(this.vimState.editor.selections[i].active),
-        );
-
-      if (willTriggerChange) {
-        const selectionsHash = hashSelections(selections);
-        this.selectionsChanged.ourSelectionsUpdates.push({ selectionsHash, updatedAt: Date.now() });
-        Logger.trace(
-          `Adding selection change to be ignored! (total: ${
-            this.selectionsChanged.ourSelectionsUpdates.length
-          }) Hash: ${selectionsHash}, Selections: ${selections[0].anchor.toString()}, ${selections[0].active.toString()}`,
-        );
-      }
+      this.internalSelectionsTracker.maybeTrackSelectionsUpdateToIgnore({
+        updatedSelections: selections,
+        currentEditorSelections: this.vimState.editor.selections,
+      });
 
       this.vimState.editor.selections = selections;
     }
@@ -1502,15 +1463,14 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
        * It is meant as a patch to #880.
        * Extend this condition if it is the desired behaviour for other actions as well.
        */
-      const lastActionRun =
-        this.vimState.recordedState.actionsRun[this.vimState.recordedState.actionsRun.length - 1];
+      const lastActionRun = this.vimState.recordedState.actionsRun.at(-1);
       const isLastCursorTracked =
         lastActionRun instanceof ActionOverrideCmdD ||
         lastActionRun instanceof ActionPreviousFindMatch;
 
       let cursorToTrack: Cursor;
       if (isLastCursorTracked) {
-        cursorToTrack = this.vimState.cursors[this.vimState.cursors.length - 1];
+        cursorToTrack = this.vimState.cursors.at(-1)!;
       } else {
         cursorToTrack = this.vimState.cursors[0];
       }
@@ -1591,13 +1551,9 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
     if (this.vimState.currentMode === Mode.Insert || this.vimState.currentMode === Mode.Replace) {
       let virtualKey: string | undefined;
       if (this.vimState.recordedState.bufferedKeys.length > 0) {
-        virtualKey =
-          this.vimState.recordedState.bufferedKeys[
-            this.vimState.recordedState.bufferedKeys.length - 1
-          ];
+        virtualKey = this.vimState.recordedState.bufferedKeys.at(-1);
       } else if (this.vimState.recordedState.waitingForAnotherActionKey) {
-        virtualKey =
-          this.vimState.recordedState.actionKeys[this.vimState.recordedState.actionKeys.length - 1];
+        virtualKey = this.vimState.recordedState.actionKeys.at(-1);
         if (virtualKey === '<C-r>') {
           virtualKey = '"';
         } else if (virtualKey === '<C-k>') {
@@ -1755,8 +1711,9 @@ export class ModeHandler implements vscode.Disposable, IModeHandler {
   }
 
   dispose() {
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-    this.disposables.map((d) => d.dispose());
+    for (const d of this.disposables) {
+      d.dispose();
+    }
   }
 }
 

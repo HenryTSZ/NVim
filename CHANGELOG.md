@@ -1,5 +1,9 @@
 # Change Log
 
+## [v2.2.3](https://github.com/HenryTSZ/NVim/tree/v2.2.3) (2026-12-02)
+
+merge VSCodeVim/master
+
 ## [v2.2.2](https://github.com/HenryTSZ/NVim/tree/v2.2.2) (2025-06-12)
 
 change icon
