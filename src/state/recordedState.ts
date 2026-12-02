@@ -1,9 +1,9 @@
+import { IBaseAction, IBaseOperator } from '../actions/types';
 import { configuration } from '../configuration/configuration';
 import { Mode, isVisualMode } from '../mode/mode';
+import { SpecialKeys } from '../util/specialKeys';
 import { PositionDiff } from './../common/motion/position';
 import { Transformer } from './../transformations/transformer';
-import { SpecialKeys } from '../util/specialKeys';
-import { IBaseAction, IBaseOperator, IBaseCommand } from '../actions/types';
 
 const ESCAPE_REGEX = new RegExp(/[|\\{}()[\]^$+*?.]/, 'g');
 const BUFFERED_KEYS_REGEX = new RegExp(SpecialKeys.TimeoutFinished, 'g');
@@ -36,25 +36,10 @@ export class RecordedState {
    * String representation of the exact keys that the user entered.
    */
   public get commandString(): string {
-    let result = '';
+    const result =
+      this.actionsRunPressedKeys.join('') + this.actionKeys.join('') + this.bufferedKeys.join('');
 
-    if (this.actionsRun.length > 0) {
-      result = this.actionsRunPressedKeys.join('');
-    }
-    if (this.actionKeys.length > 0) {
-      // if there are any actionKeys waiting for other key append them
-      result += this.actionKeys.join('');
-    }
-    if (this.bufferedKeys.length > 0) {
-      // if there are any bufferedKeys waiting for other key append them
-      result += this.bufferedKeys.join('');
-    }
-    if (
-      this.actionsRun.length === 0 &&
-      this.actionKeys.length === 0 &&
-      this.bufferedKeys.length === 0 &&
-      this.commandList.length > 0
-    ) {
+    if (result.length === 0 && this.commandList.length > 0) {
       // Used for the registers and macros that only record on commandList
       // The commandList here saves the ex command, so we should not regex replace the
       // leader key by the literal string '<leader>', as would have been done for a normal command.
@@ -70,16 +55,8 @@ export class RecordedState {
    * String representation of the pending keys that the user entered.
    */
   public get pendingCommandString(): string {
-    let result = '';
+    const result = this.actionKeys.join('') + this.bufferedKeys.join('');
 
-    if (this.actionKeys.length > 0) {
-      // if there are any actionKeys waiting for other key append them
-      result += this.actionKeys.join('');
-    }
-    if (this.bufferedKeys.length > 0) {
-      // if there are any bufferedKeys waiting for other key append them
-      result += this.bufferedKeys.join('');
-    }
     return result
       .replace(new RegExp(configuration.leader.replace(ESCAPE_REGEX, '\\$&'), 'g'), '<leader>')
       .replace(BUFFERED_KEYS_REGEX, '');
@@ -166,8 +143,6 @@ export class RecordedState {
    */
   public operatorPositionDiff: PositionDiff | undefined;
 
-  public isInsertion = false;
-
   /**
    * The text transformations that we want to run. They will all be run after the action has been processed.
    *
@@ -183,26 +158,11 @@ export class RecordedState {
    * The operator (e.g. d, y, >) the user wants to run, if there is one.
    */
   public get operator(): IBaseOperator | undefined {
-    const operators = this.operators;
-    return operators.length > 0 ? operators[0] : undefined;
+    return this.operators.at(0);
   }
 
   public get operators(): IBaseOperator[] {
     return this.actionsRun.filter((a): a is IBaseOperator => a.actionType === 'operator').reverse();
-  }
-
-  /**
-   * The command (e.g. i, ., R, /) the user wants to run, if there is one.
-   */
-  public get command(): IBaseCommand {
-    // TODO: this is probably wrong
-    const list = this.actionsRun
-      .filter((a): a is IBaseCommand => a.actionType === 'command')
-      .reverse();
-
-    // TODO - disregard <Esc>, then assert this is of length 1.
-
-    return list[0];
   }
 
   /**
@@ -230,24 +190,15 @@ export class RecordedState {
    */
   public registerKey: string = '';
 
-  public clone(): RecordedState {
-    const res = new RecordedState();
-
-    // TODO: Actual clone.
-
-    res.actionKeys = this.actionKeys.slice(0);
-    res.actionsRun = this.actionsRun.slice(0);
-    res.hasRunOperator = this.hasRunOperator;
-
-    return res;
-  }
-
   public getOperatorState(mode: Mode): 'pending' | 'ready' | undefined {
+    const operators = this.operators;
+
     // Do we have an operator that hasn't been run yet?
     if (
-      this.operator === undefined ||
+      operators.length === 0 ||
       this.hasRunOperator ||
-      // TODO: Is this mode check necessary?
+      // Wait until the search/command line is submitted: `/` counts as a motion, so `d/` would
+      // otherwise run immediately, and keys typed there shouldn't use operator-pending remaps.
       mode === Mode.SearchInProgressMode ||
       mode === Mode.CommandlineInProgress ||
       mode === Mode.FlashSearchInProgressMode
@@ -260,12 +211,8 @@ export class RecordedState {
       return 'ready';
     }
 
-    // TODO: I don't think reversing is necessary - can't there only ever be two operators?
     // This case is for a "repeated" operator (such as `dd` or `yy`)
-    if (
-      this.operators.length > 1 &&
-      this.operators.reverse()[0].constructor === this.operators.reverse()[1].constructor
-    ) {
+    if (operators.length > 1 && operators[0].constructor === operators[1].constructor) {
       return 'ready';
     }
 

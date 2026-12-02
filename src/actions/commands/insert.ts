@@ -1,36 +1,190 @@
 import * as vscode from 'vscode';
 
-import { Position } from 'vscode';
+import { Position, Range } from 'vscode';
+import { Cursor } from '../../common/motion/cursor';
 import { lineCompletionProvider } from '../../completion/lineCompletionProvider';
-import { ErrorCode, VimError } from '../../error';
+import { VimError } from '../../error';
 import { RecordedState } from '../../state/recordedState';
 import { VimState } from '../../state/vimState';
 import { StatusBar } from '../../statusBar';
-import { isHighSurrogate, isLowSurrogate } from '../../util/util';
+import { getCursorsAfterSync, isHighSurrogate, isLowSurrogate } from '../../util/util';
+import { BaseMovement } from '../baseMotion';
+import { MoveDown, MoveLeft, MoveRight, MoveUp } from '../motion';
 import { PositionDiff } from './../../common/motion/position';
 import { configuration } from './../../configuration/configuration';
 import { Mode } from './../../mode/mode';
 import { Register, RegisterMode } from './../../register/register';
 import { TextEditor } from './../../textEditor';
 import { BaseCommand, RegisterAction } from './../base';
-import { ArrowsInInsertMode } from './../motion';
-import {
-  CommandInsertAfterCursor,
-  CommandInsertAtCursor,
-  CommandInsertAtFirstCharacter,
-  CommandInsertAtLastChange,
-  CommandInsertAtLineBegin,
-  CommandInsertAtLineEnd,
-  CommandInsertNewLineAbove,
-  CommandInsertNewLineBefore,
-  CommandReplaceAtCursorFromNormalMode,
-} from './actions';
-import { DocumentContentChangeAction } from './documentChange';
 import { DefaultDigraphs } from './digraphs';
 import { globalState } from '../../state/globalState';
+import { DocumentContentChangeAction } from './documentChange';
+import { EnterReplaceMode } from './replace';
+
+/**
+ * A Normal mode command that enters Insert mode, optionally moving the cursor
+ * first, without changing the document. A count repeats what is inserted.
+ */
+abstract class EnterInsertMode extends BaseCommand {
+  modes = [Mode.Normal];
+
+  /** Where the cursor goes; leave undefined to keep it where it is. */
+  protected insertPosition?(position: Position, vimState: VimState): Position;
+
+  public override async exec(position: Position, vimState: VimState): Promise<void> {
+    await vimState.setCurrentMode(Mode.Insert);
+    if (this.insertPosition) {
+      vimState.cursorStopPosition = vimState.cursorStartPosition = this.insertPosition(
+        position,
+        vimState,
+      );
+    }
+  }
+}
 
 @RegisterAction
-export class CommandEscInsertMode extends BaseCommand {
+export class Insert extends EnterInsertMode {
+  keys = [['i'], ['<Insert>']];
+}
+
+@RegisterAction
+export class Append extends EnterInsertMode {
+  keys = ['a'];
+
+  protected override insertPosition(position: Position, vimState: VimState): Position {
+    return position.getSurrogateAwareRight(vimState.document);
+  }
+}
+
+@RegisterAction
+class InsertAtLastChange extends EnterInsertMode {
+  keys = ['g', 'i'];
+
+  protected override insertPosition(position: Position, vimState: VimState): Position {
+    return vimState.historyTracker.getLastChangeEndPosition() ?? new Position(0, 0);
+  }
+}
+
+@RegisterAction
+class InsertAfterFirstWhitespaceOnLine extends EnterInsertMode {
+  keys = ['I'];
+
+  protected override insertPosition(position: Position, vimState: VimState): Position {
+    return TextEditor.getFirstNonWhitespaceCharOnLine(vimState.document, position.line);
+  }
+}
+
+@RegisterAction
+class InsertAtLineBegin extends EnterInsertMode {
+  keys = ['g', 'I'];
+
+  protected override insertPosition(position: Position): Position {
+    return position.getLineBegin();
+  }
+}
+
+@RegisterAction
+class InsertAtLineEnd extends EnterInsertMode {
+  keys = ['A'];
+
+  protected override insertPosition(position: Position): Position {
+    return position.getLineEnd();
+  }
+}
+
+@RegisterAction
+class InsertAbove extends BaseCommand {
+  modes = [Mode.Normal];
+  keys = ['O'];
+  override runsOnceForEveryCursor() {
+    return false;
+  }
+
+  public override async execCount(position: Position, vimState: VimState): Promise<void> {
+    await vimState.setCurrentMode(Mode.Insert);
+    const count = vimState.recordedState.count || 1;
+
+    const charPos = position.getLineBeginRespectingIndent(vimState.document).character;
+
+    for (let i = 0; i < count; i++) {
+      await vscode.commands.executeCommand('editor.action.insertLineBefore');
+    }
+
+    vimState.cursors = getCursorsAfterSync(vimState.editor);
+    const endPos = vimState.cursor.start.character;
+    const indentAmt = charPos - endPos;
+
+    for (let i = 0; i < count; i++) {
+      const newPos = new Position(vimState.cursor.start.line + i, charPos);
+      if (i === 0) {
+        vimState.cursor = Cursor.atPosition(newPos);
+      } else {
+        vimState.cursors.push(Cursor.atPosition(newPos));
+      }
+      if (indentAmt >= 0) {
+        vimState.recordedState.transformer.addTransformation({
+          type: 'insertText',
+          // TODO: Use `editor.options.insertSpaces`, I think
+          text: TextEditor.setIndentationLevel('', indentAmt, configuration.expandtab),
+          position: newPos,
+          cursorIndex: i,
+          manuallySetCursorPositions: true,
+        });
+      } else {
+        vimState.recordedState.transformer.addTransformation({
+          type: 'deleteRange',
+          cursorIndex: i,
+          range: new Range(newPos, new Position(newPos.line, endPos)),
+          manuallySetCursorPositions: true,
+        });
+      }
+    }
+    vimState.cursors = vimState.cursors.reverse();
+    vimState.isFakeMultiCursor = true;
+  }
+}
+
+@RegisterAction
+class InsertBelow extends BaseCommand {
+  modes = [Mode.Normal];
+  keys = ['o'];
+  override runsOnceForEveryCursor() {
+    return false;
+  }
+
+  public override async execCount(position: Position, vimState: VimState): Promise<void> {
+    await vimState.setCurrentMode(Mode.Insert);
+    const count = vimState.recordedState.count || 1;
+
+    for (let i = 0; i < count; i++) {
+      await vscode.commands.executeCommand('editor.action.insertLineAfter');
+    }
+    vimState.cursors = getCursorsAfterSync(vimState.editor);
+    for (let i = 1; i < count; i++) {
+      const newPos = new Position(
+        vimState.cursorStartPosition.line - i,
+        vimState.cursorStartPosition.character,
+      );
+      vimState.cursors.push(Cursor.atPosition(newPos));
+
+      // Ahhhhhh. We have to manually set cursor position here as we need text
+      // transformations AND to set multiple cursors.
+      vimState.recordedState.transformer.addTransformation({
+        type: 'insertText',
+        // TODO: Use `editor.options.insertSpaces`, I think
+        text: TextEditor.setIndentationLevel('', newPos.character, configuration.expandtab),
+        position: newPos,
+        cursorIndex: i,
+        manuallySetCursorPositions: true,
+      });
+    }
+    vimState.cursors = vimState.cursors.reverse();
+    vimState.isFakeMultiCursor = true;
+  }
+}
+
+@RegisterAction
+export class ExitInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = [['<Esc>'], ['<C-c>'], ['<C-[>']];
 
@@ -47,15 +201,34 @@ export class CommandEscInsertMode extends BaseCommand {
       vimState.cursors = vimState.cursors.map((x) => x.withNewStop(x.stop.getRight()));
     }
 
+    const lastActionBeforeEsc =
+      vimState.recordedState.actionsRun[vimState.recordedState.actionsRun.length - 2];
+    const contentChanges =
+      vimState.modeData.mode === Mode.Insert ? vimState.modeData.contentChanges : [];
+    const hasRecordedContentChange = vimState.recordedState.actionsRun.some(
+      (action) => action instanceof DocumentContentChangeAction,
+    );
+    const insertSessionHasNoRecordedEditAction =
+      lastActionBeforeEsc instanceof EnterInsertMode ||
+      lastActionBeforeEsc instanceof InsertAbove ||
+      lastActionBeforeEsc instanceof InsertBelow;
+    if (
+      contentChanges.length > 0 &&
+      !hasRecordedContentChange &&
+      insertSessionHasNoRecordedEditAction
+    ) {
+      const contentChange = new DocumentContentChangeAction(contentChanges[0].range.start);
+      contentChange.addChanges(contentChanges, vimState.cursorStopPosition);
+      vimState.recordedState.actionsRun.splice(-1, 0, contentChange);
+    }
+
     // only remove leading spaces inserted by vscode.
     // vscode only inserts them when user enter a new line,
     // ie, o/O in Normal mode or \n in Insert mode.
-    const lastActionBeforeEsc =
-      vimState.recordedState.actionsRun[vimState.recordedState.actionsRun.length - 2];
     if (
       vimState.document.languageId !== 'plaintext' &&
-      (lastActionBeforeEsc instanceof CommandInsertNewLineBefore ||
-        lastActionBeforeEsc instanceof CommandInsertNewLineAbove ||
+      (lastActionBeforeEsc instanceof InsertBelow ||
+        lastActionBeforeEsc instanceof InsertAbove ||
         (lastActionBeforeEsc instanceof DocumentContentChangeAction &&
           lastActionBeforeEsc.keysPressed[lastActionBeforeEsc.keysPressed.length - 1] === '\n'))
     ) {
@@ -68,19 +241,11 @@ export class CommandEscInsertMode extends BaseCommand {
     }
     await vimState.setCurrentMode(Mode.Normal);
 
-    // If we wanted to repeat this insert (only for i and a), now is the time to do it. Insert
+    // If we wanted to repeat this insert (e.g. 3i), now is the time to do it. Insert
     // count amount of these strings before returning back to normal mode
     const shouldRepeatInsert =
       vimState.recordedState.count > 1 &&
-      vimState.recordedState.actionsRun.find(
-        (a) =>
-          a instanceof CommandInsertAtCursor ||
-          a instanceof CommandInsertAfterCursor ||
-          a instanceof CommandInsertAtLineBegin ||
-          a instanceof CommandInsertAtLineEnd ||
-          a instanceof CommandInsertAtFirstCharacter ||
-          a instanceof CommandInsertAtLastChange,
-      ) !== undefined;
+      vimState.recordedState.actionsRun.some((a) => a instanceof EnterInsertMode);
 
     // If this is the type to repeat insert, do this now
     if (shouldRepeatInsert) {
@@ -106,18 +271,15 @@ export class CommandEscInsertMode extends BaseCommand {
       }
     }
 
-    if (vimState.historyTracker.currentContentChanges.length > 0) {
-      vimState.historyTracker.currentContentChanges = [];
-    }
-
     if (vimState.isFakeMultiCursor) {
+      vimState.cursors = [vimState.cursor];
       vimState.isFakeMultiCursor = false;
     }
   }
 }
 
 @RegisterAction
-export class CommandInsertPreviousText extends BaseCommand {
+export class InsertPreviousText extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-a>'];
   override runsOnceForEveryCursor() {
@@ -131,37 +293,32 @@ export class CommandInsertPreviousText extends BaseCommand {
       !(register.text instanceof RecordedState) ||
       !register.text.actionsRun
     ) {
-      throw VimError.fromCode(ErrorCode.NoInsertedTextYet);
+      throw VimError.NoInsertedTextYet();
     }
 
-    const recordedState = register.text.clone();
+    // Drop the first and last actions, which enter and leave Insert mode
+    const actions = register.text.actionsRun.slice(1, -1);
 
-    // The first action is entering Insert Mode, which is not necessary in this case
-    recordedState.actionsRun.shift();
-
-    // The last action is leaving Insert Mode, which is not necessary in this case
-    recordedState.actionsRun.pop();
-
-    if (recordedState.actionsRun?.[0] instanceof ArrowsInInsertMode) {
+    if (actions[0] instanceof ArrowsInInsertMode) {
       // Note, arrow keys are the only Insert action command that can't be repeated here as far as @rebornix knows.
-      recordedState.actionsRun.shift();
+      actions.shift();
     }
 
     vimState.recordedState.transformer.addTransformation({
-      type: 'replayRecordedState',
+      type: 'replayActions',
       count: 1,
-      recordedState,
+      actions,
     });
   }
 }
 
 @RegisterAction
-class CommandInsertPreviousTextAndQuit extends BaseCommand {
+class InsertPreviousTextAndQuit extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-shift+2>']; // <C-@>
 
   public override async exec(position: Position, vimState: VimState): Promise<void> {
-    await new CommandInsertPreviousText().exec(position, vimState);
+    await new InsertPreviousText().exec(position, vimState);
     await vimState.setCurrentMode(Mode.Normal);
   }
 }
@@ -177,7 +334,7 @@ abstract class IndentCommand extends BaseCommand {
     const newIndentationWidth = (Math.floor(indentationWidth / tabSize) + this.delta) * tabSize;
 
     vimState.recordedState.transformer.replace(
-      new vscode.Range(
+      new Range(
         position.getLineBegin(),
         position.with({ character: line.firstNonWhitespaceCharacterIndex }),
       ),
@@ -202,7 +359,7 @@ class DecreaseIndent extends IndentCommand {
 }
 
 @RegisterAction
-export class CommandBackspaceInInsertMode extends BaseCommand {
+export class BackspaceInInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = [['<BS>'], ['<C-h>']];
 
@@ -216,7 +373,7 @@ export class CommandBackspaceInInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-class CommandDeleteInInsertMode extends BaseCommand {
+class DeleteInInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<Del>'];
 
@@ -230,24 +387,28 @@ class CommandDeleteInInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-export class CommandInsertInInsertMode extends BaseCommand {
+export class TypeInInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<character>'];
+
+  // A single insert types the text at every cursor, which lets VS Code apply
+  // its auto-closing brackets, snippets, etc. at each one.
+  override runsOnceForEveryCursor() {
+    return false;
+  }
 
   public override async exec(position: Position, vimState: VimState): Promise<void> {
     const char = this.keysPressed.at(-1)!;
 
     let text = char;
 
-    if (char.length === 1) {
-      const prevHighSurrogate =
-        vimState.modeData.mode === Mode.Insert ? vimState.modeData.highSurrogate : undefined;
+    if (char.length === 1 && vimState.modeData.mode === Mode.Insert) {
+      // Update the mode data in place, so its content changes are kept
+      const modeData = vimState.modeData;
+      const prevHighSurrogate = modeData.highSurrogate;
 
       if (isHighSurrogate(char.charCodeAt(0))) {
-        await vimState.setModeData({
-          mode: Mode.Insert,
-          highSurrogate: char,
-        });
+        modeData.highSurrogate = char;
 
         if (prevHighSurrogate === undefined) return;
         text = prevHighSurrogate;
@@ -256,17 +417,13 @@ export class CommandInsertInInsertMode extends BaseCommand {
           text = prevHighSurrogate + char;
         }
 
-        await vimState.setModeData({
-          mode: Mode.Insert,
-          highSurrogate: undefined,
-        });
+        modeData.highSurrogate = undefined;
       }
     }
 
     vimState.recordedState.transformer.addTransformation({
       type: 'insertTextVSCode',
       text,
-      isMultiCursor: vimState.isMultiCursor,
     });
   }
 
@@ -276,7 +433,7 @@ export class CommandInsertInInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-class CommandInsertDigraph extends BaseCommand {
+class InsertDigraph extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-k>', '<any>', '<any>'];
   override isCompleteAction = false;
@@ -330,7 +487,7 @@ class CommandInsertDigraph extends BaseCommand {
 }
 
 @RegisterAction
-class CommandInsertRegisterContent extends BaseCommand {
+class InsertRegisterContent extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-r>', '<character>'];
   override isCompleteAction = false;
@@ -343,7 +500,7 @@ class CommandInsertRegisterContent extends BaseCommand {
 
     const register = await Register.get(registerKey, this.multicursorIndex);
     if (register === undefined) {
-      StatusBar.displayError(vimState, VimError.fromCode(ErrorCode.NothingInRegister, registerKey));
+      StatusBar.displayError(vimState, VimError.NothingInRegister(registerKey));
       return;
     }
 
@@ -367,39 +524,14 @@ class CommandInsertRegisterContent extends BaseCommand {
 }
 
 @RegisterAction
-class CommandOneNormalCommandInInsertMode extends BaseCommand {
+class ExecuteOneNormalCommandInInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-o>'];
 
   public override async exec(position: Position, vimState: VimState): Promise<void> {
     vimState.returnToInsertAfterCommand = true;
     vimState.actionCount = 0;
-    await new CommandEscInsertMode().exec(position, vimState);
-  }
-}
-
-@RegisterAction
-class CommandCtrlW extends BaseCommand {
-  modes = [Mode.Insert];
-  keys = ['<C-w>'];
-
-  public override async exec(position: Position, vimState: VimState): Promise<void> {
-    if (position.isAtDocumentBegin()) {
-      return;
-    }
-
-    let wordBegin: Position;
-    if (position.isInLeadingWhitespace(vimState.document)) {
-      wordBegin = position.getLineBegin();
-    } else if (position.isLineBeginning()) {
-      wordBegin = position.getUp().getLineEnd();
-    } else {
-      wordBegin = position.prevWordStart(vimState.document);
-    }
-
-    vimState.recordedState.transformer.delete(new vscode.Range(wordBegin, position));
-
-    vimState.cursorStopPosition = wordBegin;
+    await new ExitInsertMode().exec(position, vimState);
   }
 }
 
@@ -418,7 +550,7 @@ export class InsertCharAbove extends BaseCommand {
       return;
     }
 
-    const char = vimState.document.getText(new vscode.Range(charPos, charPos.getRight()));
+    const char = vimState.document.getText(new Range(charPos, charPos.getRight()));
 
     vimState.recordedState.transformer.insert(position, char);
   }
@@ -439,14 +571,39 @@ export class InsertCharBelow extends BaseCommand {
       return;
     }
 
-    const char = vimState.document.getText(new vscode.Range(charPos, charPos.getRight()));
+    const char = vimState.document.getText(new Range(charPos, charPos.getRight()));
 
     vimState.recordedState.transformer.insert(position, char);
   }
 }
 
 @RegisterAction
-class CommandCtrlUInInsertMode extends BaseCommand {
+class DeleteWord extends BaseCommand {
+  modes = [Mode.Insert];
+  keys = ['<C-w>'];
+
+  public override async exec(position: Position, vimState: VimState): Promise<void> {
+    if (position.isAtDocumentBegin()) {
+      return;
+    }
+
+    let wordBegin: Position;
+    if (position.isInLeadingWhitespace(vimState.document)) {
+      wordBegin = position.getLineBegin();
+    } else if (position.isLineBeginning()) {
+      wordBegin = position.getUp().getLineEnd();
+    } else {
+      wordBegin = position.prevWordStart(vimState.document);
+    }
+
+    vimState.recordedState.transformer.delete(new Range(wordBegin, position));
+
+    vimState.cursorStopPosition = wordBegin;
+  }
+}
+
+@RegisterAction
+class DeleteAllBeforeCursor extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-u>'];
 
@@ -460,7 +617,7 @@ class CommandCtrlUInInsertMode extends BaseCommand {
       start = position.getLineBeginRespectingIndent(vimState.document);
     }
 
-    vimState.recordedState.transformer.delete(new vscode.Range(start, position));
+    vimState.recordedState.transformer.delete(new Range(start, position));
 
     vimState.cursorStopPosition = start;
     vimState.cursorStartPosition = start;
@@ -468,7 +625,7 @@ class CommandCtrlUInInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-class CommandNavigateAutocompleteDown extends BaseCommand {
+class SelectNextSuggestion extends BaseCommand {
   modes = [Mode.Insert];
   keys = [['<C-n>'], ['<C-j>']];
   override runsOnceForEveryCursor() {
@@ -481,7 +638,7 @@ class CommandNavigateAutocompleteDown extends BaseCommand {
 }
 
 @RegisterAction
-class CommandNavigateAutocompleteUp extends BaseCommand {
+class SelectPrevSuggestion extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-p>'];
   override runsOnceForEveryCursor() {
@@ -494,7 +651,7 @@ class CommandNavigateAutocompleteUp extends BaseCommand {
 }
 
 @RegisterAction
-class CommandCtrlVInInsertMode extends BaseCommand {
+class CtrlVInInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-v>'];
 
@@ -525,7 +682,7 @@ class AltYInInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-class CommandShowLineAutocomplete extends BaseCommand {
+class ShowLineAutocomplete extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<C-x>', '<C-l>'];
   override runsOnceForEveryCursor() {
@@ -552,12 +709,12 @@ class NewLineInsertMode extends BaseCommand {
 }
 
 @RegisterAction
-class CommandReplaceAtCursorFromInsertMode extends BaseCommand {
+class ReplaceAtCursorFromInsertMode extends BaseCommand {
   modes = [Mode.Insert];
   keys = ['<Insert>'];
 
   public override async exec(position: Position, vimState: VimState): Promise<void> {
-    await new CommandReplaceAtCursorFromNormalMode().exec(position, vimState);
+    await new EnterReplaceMode().exec(position, vimState);
   }
 }
 
@@ -569,5 +726,43 @@ class CreateUndoPoint extends BaseCommand {
   public override async exec(position: Position, vimState: VimState): Promise<void> {
     vimState.historyTracker.addChange(true);
     vimState.historyTracker.finishCurrentStep();
+  }
+}
+
+@RegisterAction
+export class ArrowsInInsertMode extends BaseMovement {
+  override modes = [Mode.Insert];
+  keys = [['<up>'], ['<down>'], ['<left>'], ['<right>']];
+
+  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+    // Moving with the arrow keys in Insert mode "resets" our insertion for the purpose of repeating with dot or `<C-a>`.
+    // No matter how we got into Insert mode, repeating will now be done as if we started with `i`.
+    // Note that this does not affect macros, which re-construct a list of actions based on keypresses.
+    // TODO: ACTUALLY, we should reset this only after something is typed (`Axyz<Left><Esc>.` does repeat the insertion)
+    // TODO: This also should mark an "insertion end" for the purpose of `<C-a>` (try `ixyz<Right><C-a>`)
+    vimState.recordedState.actionsRun = [new Insert()];
+
+    // Force an undo point to be created
+    vimState.historyTracker.addChange(true);
+    vimState.historyTracker.finishCurrentStep();
+
+    let newPosition: Position;
+    switch (this.keysPressed[0]) {
+      case '<up>':
+        newPosition = await new MoveUp(this.keysPressed).execAction(position, vimState);
+        break;
+      case '<down>':
+        newPosition = await new MoveDown(this.keysPressed).execAction(position, vimState);
+        break;
+      case '<left>':
+        newPosition = await new MoveLeft(this.keysPressed).execAction(position, vimState);
+        break;
+      case '<right>':
+        newPosition = await new MoveRight(this.keysPressed).execAction(position, vimState);
+        break;
+      default:
+        throw new Error(`Unexpected 'arrow' key: ${this.keys[0]}`);
+    }
+    return newPosition;
   }
 }

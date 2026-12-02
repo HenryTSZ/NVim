@@ -140,79 +140,116 @@ suite('register', () => {
     }
   });
 
-  newTest({
-    title: 'Small deletion using x is stored in small delete register',
-    start: ['|test1', 'test2', 'test3'],
-    keysPressed: '2x' + 'j' + '"-p',
-    end: ['st1', 'tt|eest2', 'test3'],
+  suite('Small delete register (-)', () => {
+    newTest({
+      title: '`x` sets small delete register',
+      start: ['|test1', 'test2', 'test3'],
+      keysPressed: '2x' + 'j' + '"-p',
+      end: ['st1', 'tt|eest2', 'test3'],
+    });
+
+    newTest({
+      title: '`Del` sets small delete register',
+      start: ['|test1', 'test2', 'test3'],
+      keysPressed: '<Del>' + 'j' + '"-p',
+      end: ['est1', 't|test2', 'test3'],
+    });
+
+    newTest({
+      title: '`X` sets small delete register',
+      start: ['te|st1', 'test2', 'test3'],
+      keysPressed: '2X' + 'j' + '"-p',
+      end: ['st1', 'tt|eest2', 'test3'],
+    });
+
+    newTest({
+      title: '`d$` sets small delete register',
+      start: ['te|st1', 'test2', 'test3'],
+      keysPressed: 'd$',
+      end: ['t|e', 'test2', 'test3'],
+      registers: {
+        '-': 'st1',
+      },
+    });
+
+    newTest({
+      title: '`dd` does not set small delete register',
+      start: ['te|st1', 'test2', 'test3'],
+      keysPressed: 'dd',
+      end: ['|test2', 'test3'],
+      registers: {
+        '-': undefined,
+      },
+    });
+
+    newTest({
+      title: 'Small delete register is not set when another register is specified',
+      start: ['|test1', 'test2', 'test3'],
+      keysPressed: '"xD',
+      end: ['|', 'test2', 'test3'],
+      registers: {
+        '-': undefined,
+      },
+    });
   });
 
   newTest({
-    title: 'Small deletion using Del is stored in small delete register',
-    start: ['|test1', 'test2', 'test3'],
-    keysPressed: '<Del>' + 'j' + '"-p',
-    end: ['est1', 't|test2', 'test3'],
+    title: 'Search register (/) is set by forward search',
+    start: ['|Wake up early in Karakatu, Alaska'],
+    steps: [
+      {
+        title: 'changed by forward search',
+        keysPressed: '/katu\n',
+        end: ['Wake up early in Kara|katu, Alaska'],
+        registers: { '/': 'katu' },
+      },
+      {
+        title: "changed even if search doesn't exist",
+        keysPressed: '0/notthere\n',
+        end: ['|Wake up early in Karakatu, Alaska'],
+        registers: { '/': 'notthere' },
+      },
+      {
+        title: 'not changed if search is canceled',
+        keysPressed: '0/Alaska<Esc>',
+        registers: { '/': 'notthere' },
+      },
+    ],
   });
 
   newTest({
-    title: 'Small deletion using X is stored in small delete register',
-    start: ['te|st1', 'test2', 'test3'],
-    keysPressed: '2X' + 'j' + '"-p',
-    end: ['st1', 'tt|eest2', 'test3'],
+    title: 'Search register (/) is set by backward search',
+    start: ['Wake up early in Karakatu, Alask|a'],
+    steps: [
+      {
+        title: 'changed by backward search',
+        keysPressed: '?katu\n',
+        end: ['Wake up early in Kara|katu, Alaska'],
+        registers: { '/': 'katu' },
+      },
+      {
+        title: "changed even if search doesn't exist",
+        keysPressed: '$?notthere\n',
+        end: ['Wake up early in Karakatu, Alask|a'],
+        registers: { '/': 'notthere' },
+      },
+      {
+        title: 'not changed if search is canceled',
+        keysPressed: '$?Alaska<Esc>',
+        registers: { '/': 'notthere' },
+      },
+    ],
   });
 
-  test('Search register (/) is set by forward search', async () => {
-    await modeHandler.handleMultipleKeyEvents(
-      'iWake up early in Karakatu, Alaska'.split('').concat(['<Esc>', '0']),
-    );
-
-    // Register changed by forward search
-    await modeHandler.handleMultipleKeyEvents('/katu\n'.split(''));
-    assert.strictEqual((await Register.get('/'))?.text, 'katu');
-
-    // Register changed even if search doesn't exist
-    await modeHandler.handleMultipleKeyEvents('0/notthere\n'.split(''));
-    assert.strictEqual((await Register.get('/'))?.text, 'notthere');
-
-    // Not changed if search is canceled
-    await modeHandler.handleMultipleKeyEvents('0/Alaska'.split('').concat(['<Esc>']));
-    assert.strictEqual((await Register.get('/'))?.text, 'notthere');
-  });
-
-  test('Search register (/) is set by backward search', async () => {
-    await modeHandler.handleMultipleKeyEvents(
-      'iWake up early in Karakatu, Alaska'.split('').concat(['<Esc>', '$']),
-    );
-
-    // Register changed by forward search
-    await modeHandler.handleMultipleKeyEvents('?katu\n'.split(''));
-    assert.strictEqual((await Register.get('/'))?.text, 'katu');
-
-    // Register changed even if search doesn't exist
-    await modeHandler.handleMultipleKeyEvents('$?notthere\n'.split(''));
-    assert.strictEqual((await Register.get('/'))?.text, 'notthere');
-
-    // Not changed if search is canceled
-    await modeHandler.handleMultipleKeyEvents('$?Alaska'.split('').concat(['<Esc>']));
-    assert.strictEqual((await Register.get('/'))?.text, 'notthere');
-  });
-
-  test('Search register (/) is set by star search', async () => {
-    await modeHandler.handleMultipleKeyEvents(
-      'iWake up early in Karakatu, Alaska'.split('').concat(['<Esc>', '0']),
-    );
-
-    await modeHandler.handleKeyEvent('*');
-    assert.strictEqual((await Register.get('/'))?.text, '\\<Wake\\>');
-
-    await modeHandler.handleMultipleKeyEvents(['g', '*']);
-    assert.strictEqual((await Register.get('/'))?.text, 'Wake');
-
-    await modeHandler.handleKeyEvent('#');
-    assert.strictEqual((await Register.get('/'))?.text, '\\<Wake\\>');
-
-    await modeHandler.handleMultipleKeyEvents(['g', '#']);
-    assert.strictEqual((await Register.get('/'))?.text, 'Wake');
+  newTest({
+    title: 'Search register (/) is set by star search',
+    start: ['|Wake up early in Karakatu, Alaska'],
+    steps: [
+      { keysPressed: '*', registers: { '/': '\\<Wake\\>' } },
+      { keysPressed: 'g*', registers: { '/': 'Wake' } },
+      { keysPressed: '#', registers: { '/': '\\<Wake\\>' } },
+      { keysPressed: 'g#', registers: { '/': 'Wake' } },
+    ],
   });
 
   test('Command register (:) is set by command line', async () => {
@@ -221,9 +258,22 @@ suite('register', () => {
 
     // :reg should not update the command register
     await modeHandler.handleMultipleKeyEvents(':reg\n'.split(''));
+    // Close the list of registers that :reg shows, which would otherwise keep the focus
+    await vscode.commands.executeCommand('workbench.action.closeQuickOpen');
 
     const regStr = ((await Register.get(':'))?.text as RecordedState).commandString;
     assert.strictEqual(regStr, command);
+  });
+
+  test("'.' register is set only by insertions", async () => {
+    const lastInsertion = async () =>
+      ((await Register.get('.'))?.text as RecordedState).commandString;
+
+    await modeHandler.handleMultipleKeyEvents(['i', 'f', 'o', 'o', '<Esc>', 'x']);
+    assert.strictEqual(await lastInsertion(), 'ifoo<Esc>');
+
+    await modeHandler.handleMultipleKeyEvents(['w', 'c', 'w', 'b', 'a', 'r', '<Esc>']);
+    assert.strictEqual(await lastInsertion(), 'cwbar<Esc>');
   });
 
   test('Read-only registers cannot be written to', async () => {

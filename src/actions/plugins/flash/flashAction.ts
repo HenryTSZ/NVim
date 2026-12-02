@@ -2,7 +2,7 @@ import { BaseCommand } from '../../base';
 import { Mode } from '../../../mode/mode';
 import { Position } from 'vscode';
 import { VimState } from '../../../state/vimState';
-import { VimError, ErrorCode } from '../../../error';
+import { VimError } from '../../../error';
 import { RegisterAction } from '../../base';
 import { StatusBar } from '../../../statusBar';
 import { configuration } from '../../../configuration/configuration';
@@ -80,7 +80,7 @@ class FlashSearchInProgressCommand extends BaseCommand {
 
   private async handleLastSearch(vimState: VimState) {
     if (vimState.flash.previousSearchString.length === 0) {
-      StatusBar.displayError(vimState, VimError.fromCode(ErrorCode.NoLastSearch));
+      StatusBar.displayError(vimState, VimError.NoLastSearch());
       await vimState.setCurrentMode(vimState.flash.previousMode!);
       return;
     }

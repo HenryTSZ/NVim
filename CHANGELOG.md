@@ -1,5 +1,9 @@
 # Change Log
 
+## [v2.2.4](https://github.com/HenryTSZ/NVim/tree/v2.2.4) (2026-12-02)
+
+merge VSCodeVim/master (upstream v1.33.1)
+
 ## [v2.2.3](https://github.com/HenryTSZ/NVim/tree/v2.2.3) (2026-12-02)
 
 merge VSCodeVim/master

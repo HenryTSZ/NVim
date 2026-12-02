@@ -4,8 +4,8 @@ import { QuickPickItem, window } from 'vscode';
 import { Parser, alt, noneOf, optWhitespace, regexp, seq, string, whitespace } from 'parsimmon';
 import { Position } from 'vscode';
 import { Cursor } from '../../common/motion/cursor';
-import { ErrorCode, VimError } from '../../error';
-import { IMark } from '../../history/historyTracker';
+import { VimError } from '../../error';
+import { IMark, isGlobalMark } from '../../history/historyTracker';
 import { VimState } from '../../state/vimState';
 import { ExCommand } from '../../vimscript/exCommand';
 import { ensureEditorIsActive } from '../../actions/motion';
@@ -23,7 +23,7 @@ class MarkQuickPickItem implements QuickPickItem {
   constructor(vimState: VimState, mark: IMark) {
     this.mark = mark;
     this.label = mark.name;
-    if (mark.isUppercaseMark && mark.document !== vimState.document) {
+    if (isGlobalMark(mark) && mark.document !== vimState.document) {
       this.description = mark.document.fileName;
     } else {
       this.description = vimState.document.lineAt(mark.position).text.trim();
@@ -57,8 +57,7 @@ export class MarksCommand extends ExCommand {
         canPickMany: false,
       });
       if (item) {
-        const { position } = item.mark;
-        vimState.cursors = [new Cursor(position, position)];
+        vimState.cursors = [Cursor.atPosition(item.mark.position)];
       }
     } else {
       void window.showInformationMessage('No marks set');
@@ -100,7 +99,7 @@ export class DeleteMarksCommand extends ExCommand {
   private static resolveMarkList(vimState: VimState, args: DeleteMarksArgs) {
     const asciiRange = (start: string, end: string) => {
       if (start > end) {
-        throw VimError.fromCode(ErrorCode.InvalidArgument474);
+        throw VimError.InvalidArgument474();
       }
 
       const [asciiStart, asciiEnd] = [start.charCodeAt(0), end.charCodeAt(0)];
@@ -124,7 +123,7 @@ export class DeleteMarksCommand extends ExCommand {
       } else {
         const range = asciiRange(x.start, x.end);
         if (range === undefined) {
-          throw VimError.fromCode(ErrorCode.InvalidArgument474);
+          throw VimError.InvalidArgument474();
         }
         marks.push(...range.concat());
       }

@@ -12,6 +12,11 @@ import {
 export class Configuration implements IConfiguration {
   [key: string]: any;
 
+  constructor(overrides: Partial<IConfiguration> = {}) {
+    Object.assign(this, overrides);
+  }
+
+  tildeop = false;
   useSystemClipboard = false;
   killRingMax = 120;
   useCtrlKeys = false;
@@ -86,6 +91,7 @@ export class Configuration implements IConfiguration {
   inccommand = '' as const;
   openFilePosition = 'relative' as const;
   startInInsertMode = false;
+  startInInsertModeSchemes = ['comment'];
   statusBarColorControl = false;
   statusBarColors: IModeSpecificStrings<string | string[]> = {
     normal: ['#8FBCBB', '#434C5E'],

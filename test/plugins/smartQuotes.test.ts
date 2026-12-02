@@ -9,6 +9,7 @@ suite('smartQuotes plugin', () => {
           targets: {
             enable: true,
             bracketObjects: { enable: true },
+            separatorObjects: { enable: false },
             smartQuotes: {
               enable: true,
               breakThroughLines: false,
@@ -723,6 +724,7 @@ suite('smartQuotes plugin', () => {
           targets: {
             enable: true,
             bracketObjects: { enable: true },
+            separatorObjects: { enable: false },
             smartQuotes: {
               enable: true,
               breakThroughLines: true,

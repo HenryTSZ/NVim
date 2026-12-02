@@ -1,29 +1,9 @@
-import * as vscode from 'vscode';
-import * as assert from 'assert';
-
-import { getAndUpdateModeHandler } from '../../extension';
 import { Mode } from '../../src/mode/mode';
-import { ModeHandler } from '../../src/mode/modeHandler';
-import { assertEqualLines, setupWorkspace } from './../testUtils';
 import { newTest } from '../testSimplifier';
+import { setupWorkspace } from './../testUtils';
 
 suite('VisualBlock mode', () => {
-  let modeHandler: ModeHandler;
-
-  setup(async () => {
-    await setupWorkspace();
-    modeHandler = (await getAndUpdateModeHandler())!;
-  });
-
-  test('can be activated', async () => {
-    modeHandler.vimState.editor = vscode.window.activeTextEditor!;
-
-    await modeHandler.handleKeyEvent('<C-v>');
-    assert.strictEqual(modeHandler.vimState.currentMode, Mode.VisualBlock);
-
-    await modeHandler.handleKeyEvent('<C-v>');
-    assert.strictEqual(modeHandler.vimState.currentMode, Mode.Normal);
-  });
+  setup(setupWorkspace);
 
   newTest({
     title: '`[count]<C-v>` selects [count characters]',
@@ -44,21 +24,24 @@ suite('VisualBlock mode', () => {
       title: '`A` with forward selection',
       start: ['t|est', 'test'],
       keysPressed: '<C-v>' + 'lj' + 'A123',
-      end: ['tes123|t', 'tes123t'],
+      end: ['tes123|t', 'tes123|t'],
+      endMode: Mode.Insert,
     });
 
     newTest({
       title: '`A` with backward selection',
       start: ['te|st', 'test'],
       keysPressed: '<C-v>' + 'hj' + 'A123',
-      end: ['tes123|t', 'tes123t'],
+      end: ['tes123|t', 'tes123|t'],
+      endMode: Mode.Insert,
     });
 
     newTest({
       title: '`A` over shorter line adds necessary spaces',
       start: ['te|st', 'te', 't'],
       keysPressed: '<C-v>' + 'jj' + 'A123',
-      end: ['tes123|t', 'te 123', 't  123'],
+      end: ['tes123|t', 'te 123|', 't  123|'],
+      endMode: Mode.Insert,
     });
   });
 
@@ -67,21 +50,24 @@ suite('VisualBlock mode', () => {
       title: '`I` with forward selection',
       start: ['t|est', 'test'],
       keysPressed: '<C-v>' + 'lj' + 'I123',
-      end: ['t123|est', 't123est'],
+      end: ['t123|est', 't123|est'],
+      endMode: Mode.Insert,
     });
 
     newTest({
       title: '`I` with backward selection',
       start: ['te|st', 'test'],
       keysPressed: '<C-v>' + 'hj' + 'I123',
-      end: ['t123|est', 't123est'],
+      end: ['t123|est', 't123|est'],
+      endMode: Mode.Insert,
     });
 
     newTest({
       title: 'Can handle `I` with empty lines on first character (inserts on empty line)',
       start: ['|test', '', 'test'],
       keysPressed: '<C-v>' + 'lljj' + 'I123',
-      end: ['123|test', '123', '123test'],
+      end: ['123|test', '123|', '123|test'],
+      endMode: Mode.Insert,
     });
 
     newTest({
@@ -89,7 +75,8 @@ suite('VisualBlock mode', () => {
         'Can handle `I` with empty lines on non-first character (does not insert on empty line)',
       start: ['t|est', '', 'test'],
       keysPressed: '<C-v>' + 'lljj' + 'I123',
-      end: ['t123|est', '', 't123est'],
+      end: ['t123|est', '', 't123|est'],
+      endMode: Mode.Insert,
     });
   });
 
@@ -98,22 +85,25 @@ suite('VisualBlock mode', () => {
       newTest({
         title: 'With forward selection',
         start: ['t|est', 'test'],
-        keysPressed: '<C-v>' + 'lj' + 'c123',
-        end: ['t123|t', 't123t'],
+        keysPressed: '<C-v>' + 'lj' + key + '123',
+        end: ['t123|t', 't123|t'],
+        endMode: Mode.Insert,
       });
 
       newTest({
         title: 'With backward selection',
         start: ['te|st', 'test'],
-        keysPressed: '<C-v>' + 'hj' + 'c123',
-        end: ['t123|t', 't123t'],
+        keysPressed: '<C-v>' + 'hj' + key + '123',
+        end: ['t123|t', 't123|t'],
+        endMode: Mode.Insert,
       });
 
       newTest({
         title: 'Skips short lines',
         start: ['te|st', '', 'x', 'test'],
-        keysPressed: '<C-v>' + 'h3j' + 'c123',
-        end: ['t123|t', '', 'x', 't123t'],
+        keysPressed: '<C-v>' + 'h3j' + key + '123',
+        end: ['t123|t', '', 'x', 't123|t'],
+        endMode: Mode.Insert,
       });
     });
   }
@@ -123,7 +113,6 @@ suite('VisualBlock mode', () => {
     start: ['1234', '2|345', '3456', '4567'],
     keysPressed: '<C-v>' + 'lj' + 'rX',
     end: ['1234', '2|XX5', '3XX6', '4567'],
-    endMode: Mode.Normal,
   });
 
   newTest({
@@ -131,14 +120,13 @@ suite('VisualBlock mode', () => {
     start: ['te|st', 'test'],
     keysPressed: '<C-v>jD',
     end: ['t|e', 'te'],
-    endMode: Mode.Normal,
   });
 
   newTest({
     title: '`C` deletes from block to end of each line, enters multi-cursor Insert mode',
     start: ['t|est', 'test'],
     keysPressed: '<C-v>jC' + 'xyz',
-    end: ['txyz|', 'txyz'],
+    end: ['txyz|', 'txyz|'],
     endMode: Mode.Insert,
   });
 
@@ -146,7 +134,8 @@ suite('VisualBlock mode', () => {
     title: "Can handle 'gj'",
     start: ['t|est', 'test'],
     keysPressed: '<C-v>gjI123',
-    end: ['t123|est', 't123est'],
+    end: ['t123|est', 't123|est'],
+    endMode: Mode.Insert,
   });
 
   suite('`>` (indent at left edge of block)', () => {
@@ -231,24 +220,22 @@ suite('VisualBlock mode', () => {
       return;
     }
 
-    test('`<C-c>` copies and sets mode to normal', async () => {
-      await modeHandler.handleMultipleKeyEvents('ione two three'.split(''));
-      await modeHandler.handleMultipleKeyEvents(['<Esc>', 'Y', 'p', 'p']);
-
-      assertEqualLines(['one two three', 'one two three', 'one two three']);
-
-      await modeHandler.handleMultipleKeyEvents(['<Esc>', 'H', '<C-v>', 'e', 'j', 'j', '<C-c>']);
-
-      // ensuring we're back in normal
-      assert.strictEqual(modeHandler.vimState.currentMode, Mode.Normal);
-
-      // test copy by pasting back
-      await modeHandler.handleMultipleKeyEvents(['H', '"', '+', 'P']);
-
-      // TODO: should be
-      // assertEqualLines(['oneone two three', 'oneone two three', 'oneone two three']);
-      // unfortunately it is
-      assertEqualLines(['one', 'one', 'one', 'one two three', 'one two three', 'one two three']);
+    newTest({
+      title: '`<C-c>` copies and sets mode to normal',
+      start: ['|one two three'],
+      steps: [
+        { keysPressed: 'Ypp', end: ['one two three', 'one two three', '|one two three'] },
+        {
+          keysPressed: 'H<C-v>ejj<C-c>',
+          end: ['one two three', 'one two three', 'on|e two three'],
+        },
+        {
+          // TODO: Should paste a block: ['oneone two three', 'oneone two three', 'oneone two three']
+          title: 'Paste from the clipboard',
+          keysPressed: 'H"+P',
+          end: ['|one', 'one', 'one', 'one two three', 'one two three', 'one two three'],
+        },
+      ],
     });
   });
 
@@ -256,14 +243,16 @@ suite('VisualBlock mode', () => {
     title: 'Properly add to end of line (`j` then `$`)',
     start: ['|Dog', 'Angry', 'Dog', 'Angry', 'Dog'],
     keysPressed: '<C-v>4j$Aaa',
-    end: ['Dogaa|', 'Angryaa', 'Dogaa', 'Angryaa', 'Dogaa'],
+    end: ['Dogaa|', 'Angryaa|', 'Dogaa|', 'Angryaa|', 'Dogaa|'],
+    endMode: Mode.Insert,
   });
 
   newTest({
     title: 'Properly add to end of lines (`$` then `j`)',
     start: ['|Dog', 'Angry', 'Dog', 'Angry', 'Dog'],
-    keysPressed: '<C-v>' + '$' + '4j' + 'Aaa<Esc>',
-    end: ['Doga|a', 'Angryaa', 'Dogaa', 'Angryaa', 'Dogaa'],
+    keysPressed: '<C-v>' + '$' + '4j' + 'Aaa',
+    end: ['Dogaa|', 'Angryaa|', 'Dogaa|', 'Angryaa|', 'Dogaa|'],
+    endMode: Mode.Insert,
   });
 
   newTest({
@@ -280,7 +269,7 @@ suite('VisualBlock mode', () => {
       title: `'${cmd}' deletes block`,
       start: ['11111', '2|2222', '33333', '44444', '55555'],
       keysPressed: `<C-v>jjll${cmd}`,
-      end: ['11111', '2|2', '33', '44', '55555'],
+      end: ['11111', '2|2', cmd === 's' ? '3|3' : '33', cmd === 's' ? '4|4' : '44', '55555'],
       endMode: cmd === 's' ? Mode.Insert : Mode.Normal,
     });
   }
@@ -319,7 +308,6 @@ suite('VisualBlock mode', () => {
       start: ['one', '|two', 'three', 'four'],
       keysPressed: '<C-v>lJ',
       end: ['one', 'two| three', 'four'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -327,7 +315,6 @@ suite('VisualBlock mode', () => {
       start: ['o|ne', 'two', 'three', 'four'],
       keysPressed: '<C-v>jjlJ',
       end: ['one two| three', 'four'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -335,41 +322,37 @@ suite('VisualBlock mode', () => {
       start: ['one', 'two', 't|hree', 'four'],
       keysPressed: '<C-v>kkJ',
       end: ['one two| three', 'four'],
-      endMode: Mode.Normal,
     });
   });
 
-  suite('`gJ`', () => {
+  // TODO(9830)
+  suite.skip('`gJ`', () => {
     newTest({
       title: "Can handle 'gJ' when the entire visual block is on the same line",
       start: ['one', '|two', 'three', 'four'],
       keysPressed: '<C-v>lgJ',
       end: ['one', 'two|three', 'four'],
-      endMode: Mode.Normal,
     });
 
     newTest({
       title: "Can handle 'gJ' when the visual block spans multiple lines",
       start: ['o|ne', 'two', 'three', 'four'],
       keysPressed: '<C-v>jjlgJ',
-      end: ['onetwo|three', 'four'],
-      endMode: Mode.Normal,
+      end: ['onetwo|t|hre|e', 'four'], // TODO(#9830): Should have only one cursor
     });
 
     newTest({
       title: "Can handle 'gJ' when the visual block spans multiple lines and line has whitespaces",
       start: ['o|ne  ', 'two', '  three', 'four'],
       keysPressed: '<C-v>jjlgJ',
-      end: ['one  two|  three', 'four'],
-      endMode: Mode.Normal,
+      end: ['one  two| | thre|e', 'four'], // TODO(#9830): Should have only one cursor
     });
 
     newTest({
       title: "Can handle 'gJ' when start position of the visual block is below the stop",
       start: ['one', 'two', 't|hree', 'four'],
       keysPressed: '<C-v>kkgJ',
-      end: ['onetwo|three', 'four'],
-      endMode: Mode.Normal,
+      end: ['onetwo|thre|e', 'four'], // TODO(#9830): Should have only one cursor
     });
   });
 

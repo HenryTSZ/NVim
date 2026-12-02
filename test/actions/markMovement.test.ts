@@ -1,11 +1,11 @@
 import assert from 'assert';
 import { Position, Selection, TextDocument, window, workspace } from 'vscode';
+import { failedMovement } from '../../src/actions/baseMotion';
 import { BaseMarkMovement, MarkMovement, MarkMovementBOL } from '../../src/actions/motion';
 import { EasyMotion } from '../../src/actions/plugins/easymotion/easymotion';
 import { Cursor } from '../../src/common/motion/cursor';
 import { VimState } from '../../src/state/vimState';
-import { cleanUpWorkspace, replaceContent, setupWorkspace } from '../testUtils';
-import { failedMovement } from '../../src/actions/baseMotion';
+import { replaceContent, setupWorkspace } from '../testUtils';
 
 class Location {
   public position: Position;
@@ -51,10 +51,11 @@ suite('mark movement', () => {
     documentA = await workspace.openTextDocument({
       content: `line 1\n    line 2 with 4 spaces of indentation\nline 3\n`,
     });
-  });
 
-  teardown(async () => {
-    await cleanUpWorkspace();
+    // Give both documents tabs, so the next `cleanUpWorkspace` closes them. VS Code eventually
+    // opens a tab for an unsaved untitled document that has none, which would land in a later test.
+    await window.showTextDocument(documentB);
+    await window.showTextDocument(documentA);
   });
 
   const newMarkTests = (
@@ -83,7 +84,7 @@ suite('mark movement', () => {
           selection,
         });
 
-        vimState.cursors[0] = Cursor.FromVSCodeSelection(selection);
+        vimState.cursor = Cursor.fromSelection(selection);
         vimState.editor = editor;
 
         const markToUse = markName || 'a';

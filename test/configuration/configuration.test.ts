@@ -1,10 +1,10 @@
 import * as assert from 'assert';
-import * as srcConfiguration from '../../src/configuration/configuration';
 import * as vscode from 'vscode';
-import { setupWorkspace } from './../testUtils';
+import * as srcConfiguration from '../../src/configuration/configuration';
+import { IConfiguration } from '../../src/configuration/iconfiguration';
 import { Mode } from '../../src/mode/mode';
 import { newTest } from '../testSimplifier';
-import { IConfiguration } from '../../src/configuration/iconfiguration';
+import { setupWorkspace } from './../testUtils';
 
 const testConfig: Partial<IConfiguration> = {
   leader: '<space>',
@@ -59,11 +59,19 @@ suite('Configuration', () => {
   });
 
   newTest({
+    title: 'textwidth can be overridden with the set command',
+    config: { textwidth: 80 },
+    start: ['|1 12 1 1'],
+    keysPressed: ':set tw=2\ngqq',
+    end: ['|1', '12', '1', '1'],
+  });
+
+  newTest({
     title: 'Can handle long key chords',
     start: ['|'],
     // <leader>fes
     keysPressed: ' fes',
-    end: ['|'],
+    end: ['[|]'],
     endMode: Mode.Visual,
   });
 });

@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 
 import { CommandLine, ExCommandLine, SearchCommandLine } from '../../cmd_line/commandLine';
-import { ErrorCode, VimError } from '../../error';
+import { ChangeCommand } from '../../cmd_line/commands/change';
+import { VimError } from '../../error';
 import { Mode } from '../../mode/mode';
 import { Register, RegisterMode } from '../../register/register';
 import { RecordedState } from '../../state/recordedState';
@@ -10,7 +11,7 @@ import { StatusBar } from '../../statusBar';
 import { TextEditor } from '../../textEditor';
 import { Clipboard } from '../../util/clipboard';
 import { getPathDetails, readDirectory } from '../../util/path';
-import { builtinExCommands } from '../../vimscript/exCommandParser';
+import { builtinExCommandNames, fullCommandName } from '../../vimscript/exCommandNames';
 import { SearchDirection } from '../../vimscript/pattern';
 import { BaseCommand, RegisterAction } from '../base';
 
@@ -24,12 +25,10 @@ abstract class CommandLineAction extends BaseCommand {
   protected abstract run(vimState: VimState, commandLine: CommandLine): Promise<void>;
 
   public override async exec(position: vscode.Position, vimState: VimState): Promise<void> {
-    if (
-      !(
-        vimState.modeData.mode === Mode.CommandlineInProgress ||
-        vimState.modeData.mode === Mode.SearchInProgressMode
-      )
-    ) {
+    if (!(
+      vimState.modeData.mode === Mode.CommandlineInProgress ||
+      vimState.modeData.mode === Mode.SearchInProgressMode
+    )) {
       throw new Error(`Unexpected mode ${vimState.modeData.mode} in CommandLineAction`);
     }
 
@@ -90,8 +89,8 @@ class CommandLineTab extends CommandLineAction {
     const fileRegex = /^\s*\w+\s+/g;
     if (cmdRegex.test(evalCmd)) {
       // Command completion
-      newCompletionItems = builtinExCommands
-        .map((pair) => pair[0][0] + pair[0][1])
+      newCompletionItems = builtinExCommandNames
+        .map(fullCommandName)
         .filter((cmd) => cmd.startsWith(evalCmd))
         // Remove the already typed portion in the array
         .map((cmd) => cmd.slice(cmd.search(evalCmd) + evalCmd.length))
@@ -152,6 +151,11 @@ class ExCommandLineEnter extends CommandLineAction {
 
   protected override async run(vimState: VimState, commandLine: CommandLine): Promise<void> {
     await commandLine.run(vimState);
+
+    if (commandLine instanceof ExCommandLine && commandLine.getCommand() instanceof ChangeCommand) {
+      return;
+    }
+
     await vimState.setCurrentMode(Mode.Normal);
   }
 }
@@ -299,7 +303,7 @@ class CommandInsertRegisterContentInCommandLine extends CommandLineAction {
     if (register === undefined) {
       StatusBar.displayError(
         vimState,
-        VimError.fromCode(ErrorCode.NothingInRegister, vimState.recordedState.registerName),
+        VimError.NothingInRegister(vimState.recordedState.registerName),
       );
       return;
     }
@@ -414,7 +418,7 @@ class CommandAdvanceCurrentMatch extends CommandLineAction {
           ? SearchDirection.Backward
           : undefined;
     if (commandLine instanceof SearchCommandLine && direction !== undefined) {
-      void commandLine.advanceCurrentMatch(vimState, direction);
+      commandLine.advanceCurrentMatch(vimState, direction);
     }
   }
 }

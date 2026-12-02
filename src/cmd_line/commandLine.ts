@@ -243,6 +243,10 @@ export class ExCommandLine extends CommandLine {
     return undefined;
   }
 
+  public getCommand(): ExCommand | undefined {
+    return this.command;
+  }
+
   public getDecorations(vimState: VimState): SearchDecorations | undefined {
     return this.command instanceof SubstituteCommand &&
       vimState.currentMode === Mode.CommandlineInProgress
@@ -476,7 +480,7 @@ export class SearchCommandLine extends CommandLine {
     globalState.hl = true;
 
     if (this.searchState.getMatchRanges(vimState).length === 0) {
-      StatusBar.displayError(vimState, VimError.fromCode(ErrorCode.PatternNotFound, this.text));
+      StatusBar.displayError(vimState, VimError.PatternNotFound(this.text));
       return;
     }
 
@@ -485,12 +489,9 @@ export class SearchCommandLine extends CommandLine {
     if (currentMatch === undefined) {
       StatusBar.displayError(
         vimState,
-        VimError.fromCode(
-          this.searchState.direction === SearchDirection.Backward
-            ? ErrorCode.SearchHitTop
-            : ErrorCode.SearchHitBottom,
-          this.text,
-        ),
+        this.searchState.direction === SearchDirection.Backward
+          ? VimError.SearchHitTop(this.text)
+          : VimError.SearchHitBottom(this.text),
       );
       return;
     }
@@ -525,7 +526,7 @@ export class SearchCommandLine extends CommandLine {
   /**
    * Called when <C-g> or <C-t> is pressed during SearchInProgress mode
    */
-  public async advanceCurrentMatch(vimState: VimState, direction: SearchDirection): Promise<void> {
+  public advanceCurrentMatch(vimState: VimState, direction: SearchDirection): void {
     // <C-g> always moves forward in the document, and <C-t> always moves back, regardless of search direction.
     // To compensate, multiply the desired direction by the searchState's direction, so that
     // effectiveDirection == direction * (searchState.direction)^2 == direction.

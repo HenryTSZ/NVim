@@ -1,17 +1,16 @@
 import { Position } from 'vscode';
 import { Cursor } from '../common/motion/cursor';
+import { isLiteralMode, unmapLiteral } from '../configuration/langmap';
 import { Notation } from '../configuration/notation';
-import { ActionType, IBaseAction } from './types';
-import { isTextTransformation } from '../transformations/transformations';
 import { configuration } from './../configuration/configuration';
 import { Mode } from './../mode/mode';
 import { VimState } from './../state/vimState';
-import { isLiteralMode, unmapLiteral } from '../configuration/langmap';
+import { ActionType, IBaseAction } from './types';
 
 export abstract class BaseAction implements IBaseAction {
   abstract readonly actionType: ActionType;
 
-  public name = '';
+  public readonly name: string | undefined;
 
   /**
    * If true, the cursor position will be added to the jump list on completion.
@@ -47,8 +46,7 @@ export abstract class BaseAction implements IBaseAction {
   /**
    * The keys pressed at the time that this action was triggered.
    */
-  // TODO: make readonly
-  public keysPressed: string[] = [];
+  public keysPressed: readonly string[] = [];
 
   private static readonly isSingleNumber: RegExp = /^[0-9]$/;
   private static readonly isSingleAlpha: RegExp = /^[a-zA-Z]$/;
@@ -189,33 +187,26 @@ export abstract class BaseCommand extends BaseAction {
     const timesToRepeat = this.runsOnceForEachCountPrefix ? vimState.recordedState.count || 1 : 1;
 
     if (!this.runsOnceForEveryCursor()) {
+      vimState.recordedState.transformer.cursorIndex = 0;
       for (let i = 0; i < timesToRepeat; i++) {
         await this.exec(position, vimState);
-      }
-
-      for (const transformation of vimState.recordedState.transformer.transformations) {
-        if (isTextTransformation(transformation) && transformation.cursorIndex === undefined) {
-          transformation.cursorIndex = 0;
-        }
       }
 
       return;
     }
 
+    const cursorsToIterateOver = [...vimState.cursors].sort((a, b) =>
+      a.start.line > b.start.line ||
+      (a.start.line === b.start.line && a.start.character > b.start.character)
+        ? 1
+        : -1,
+    );
+
     const resultingCursors: Cursor[] = [];
 
-    const cursorsToIterateOver = vimState.cursors
-      .map((x) => new Cursor(x.start, x.stop))
-      .sort((a, b) =>
-        a.start.line > b.start.line ||
-        (a.start.line === b.start.line && a.start.character > b.start.character)
-          ? 1
-          : -1,
-      );
-
-    let cursorIndex = 0;
-    for (const { start, stop } of cursorsToIterateOver) {
-      this.multicursorIndex = cursorIndex++;
+    for (const [index, { start, stop }] of cursorsToIterateOver.entries()) {
+      this.multicursorIndex = index;
+      vimState.recordedState.transformer.cursorIndex = index;
 
       vimState.cursorStopPosition = stop;
       vimState.cursorStartPosition = start;
@@ -225,12 +216,6 @@ export abstract class BaseCommand extends BaseAction {
       }
 
       resultingCursors.push(new Cursor(vimState.cursorStartPosition, vimState.cursorStopPosition));
-
-      for (const transformation of vimState.recordedState.transformer.transformations) {
-        if (isTextTransformation(transformation) && transformation.cursorIndex === undefined) {
-          transformation.cursorIndex = this.multicursorIndex;
-        }
-      }
     }
 
     vimState.cursors = resultingCursors;

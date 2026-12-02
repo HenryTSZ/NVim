@@ -1,11 +1,10 @@
 import { strict as assert } from 'assert';
 import * as vscode from 'vscode';
 import { getAndUpdateModeHandler } from '../extensionBase';
-import { Mode } from '../src/mode/mode';
 import { ModeHandler } from '../src/mode/modeHandler';
 import { ModeHandlerMap } from '../src/mode/modeHandlerMap';
 import { newTest, newTestSkip } from './testSimplifier';
-import { cleanUpWorkspace, setupWorkspace } from './testUtils';
+import { openNewFile, setupWorkspace } from './testUtils';
 
 suite('Marks', () => {
   let modeHandler: ModeHandler;
@@ -15,18 +14,8 @@ suite('Marks', () => {
     modeHandler = (await getAndUpdateModeHandler())!;
   });
 
-  suiteTeardown(cleanUpWorkspace);
-
-  const jumpToNewFile = async (content?: string) => {
-    await setupWorkspace({
-      config: {
-        tabstop: 4,
-        expandtab: false,
-      },
-      newFileContent: content,
-      forceNewFile: true,
-      disableCleanUp: true,
-    });
+  const jumpToNewFile = async () => {
+    await openNewFile();
     return (await getAndUpdateModeHandler())!;
   };
 
@@ -35,7 +24,6 @@ suite('Marks', () => {
     start: ['|hello world and mars'],
     keysPressed: 'wma2w`a',
     end: ['hello |world and mars'],
-    endMode: Mode.Normal,
   });
 
   suite("'< and '>", () => {
@@ -49,6 +37,19 @@ suite('Marks', () => {
       title: "'> set by Visual mode",
       start: ['one', 't|wo', 'three'],
       keysPressed: 'vjl<Esc>' + 'gg' + '`>',
+      end: ['one', 'two', 'th|ree'],
+    });
+
+    newTest({
+      title: "'< set by Visual mode (backward selection)",
+      start: ['one', 't|wo', 'three'],
+      keysPressed: 'vjlo<Esc>' + 'gg' + '`<',
+      end: ['one', 't|wo', 'three'],
+    });
+    newTest({
+      title: "'> set by Visual mode (backward selection)",
+      start: ['one', 't|wo', 'three'],
+      keysPressed: 'vjlo<Esc>' + 'gg' + '`>',
       end: ['one', 'two', 'th|ree'],
     });
 
@@ -70,14 +71,12 @@ suite('Marks', () => {
       start: ['one', 't|wo', 'three'],
       keysPressed: 'm>' + 'gg' + 'gv',
       end: ['|one', 'two', 'three'],
-      endMode: Mode.Normal,
     });
     newTest({
       title: "gv fails if '> is not set",
       start: ['one', 't|wo', 'three'],
       keysPressed: 'm<' + 'gg' + 'gv',
       end: ['|one', 'two', 'three'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -92,18 +91,19 @@ suite('Marks', () => {
       keysPressed: 'v<Esc>' + 'j' + 'm>' + 'gg' + 'gvd',
       end: ['one', 't|ree'],
     });
-    newTestSkip({
-      // TODO: Seems to work... why does this fail?
+    // NOTE: The `<Esc>` after `m<` keeps the test tokenizer from treating e.g. `<jm>` as a single key
+    newTest({
       title: 'gv is affected by m< and m>',
       start: ['one', 't|wo', 'three'],
-      keysPressed: 'm<' + 'j' + 'm>' + 'gg' + 'gvd',
+      keysPressed: 'm<' + '<Esc>' + 'j' + 'm>' + 'gg' + 'gvd',
       end: ['one', 't|ree'],
     });
 
-    newTest({
+    newTestSkip({
+      // TODO: Vim gives `'> == (2,1)`, but we collapse lastVisualSelection to an empty range and get (2,0)
       title: "m< AFTER '> sets '> too",
       start: ['one', 't|wo', 'three'],
-      keysPressed: 'v<Esc>' + 'j' + 'm<' + 'gg' + '`>',
+      keysPressed: 'v<Esc>' + 'j' + 'm<' + '<Esc>' + 'gg' + '`>',
       end: ['one', 'two', 't|hree'],
     });
     newTest({
@@ -117,7 +117,6 @@ suite('Marks', () => {
       start: ['one', 't|wo', 'three'],
       keysPressed: 'v<Esc>' + 'j' + 'm<' + 'gg' + 'gv',
       end: ['|one', 'two', 'three'],
-      endMode: Mode.Normal,
     });
   });
 
@@ -137,7 +136,7 @@ suite('Marks', () => {
     });
 
     teardown(async () => {
-      ModeHandlerMap.delete(otherModeHandler.vimState.documentUri);
+      ModeHandlerMap.delete(otherModeHandler.vimState.document.uri);
     });
 
     newTest({
@@ -145,7 +144,7 @@ suite('Marks', () => {
       start: ['|'],
       keysPressed: "'A",
       end: ['|'],
-      endFsPath: () => modeHandler.vimState.documentUri.fsPath,
+      endFsPath: () => modeHandler.vimState.document.uri.fsPath,
     });
   });
 });

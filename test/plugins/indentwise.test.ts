@@ -6,7 +6,7 @@ suite('indentwise', () => {
   setup(async () => {
     await setupWorkspace();
     Globals.mockConfiguration.indentwise = true;
-    await reloadConfiguration();
+    await reloadConfiguration(Globals.mockConfiguration);
   });
 
   teardown(cleanUpWorkspace);

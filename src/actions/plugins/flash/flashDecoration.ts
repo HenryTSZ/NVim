@@ -1,5 +1,5 @@
 import { VimState } from '../../../state/vimState';
-import { SearchDecorations } from 'src/util/decorationUtils';
+import { SearchDecorations } from '../../../util/decorationUtils';
 import { createSearchMatches } from './flashMatch';
 import * as vscode from 'vscode';
 

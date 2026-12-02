@@ -641,7 +641,7 @@ export class SelectInnerAttrs extends TextObject {
 }
 
 abstract class IndentObjectMatch extends TextObject {
-  override setsDesiredColumnToEOL = true;
+  setsDesiredColumnToEOL = true;
 
   protected includeLineAbove = false;
   protected includeLineBelow = false;

@@ -1,10 +1,13 @@
 // plugin
 import './plugins/camelCaseMotion';
+import './plugins/commentary';
 import './plugins/easymotion/easymotion.cmd';
 import './plugins/easymotion/registerMoveActions';
-import './plugins/sneak';
+import './plugins/indentObject';
 import './plugins/indentwise';
 import './plugins/replaceWithRegister';
+import './plugins/sneak';
 import './plugins/surround';
 import './plugins/targets/targets';
 import './plugins/flash/flashAction';
+import './plugins/textobjArguments';

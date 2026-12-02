@@ -14,13 +14,13 @@ export class FileInfoCommand extends ExCommand {
     bang: boolean;
     fileName?: string;
   };
-  private constructor(args: { bang: boolean; fileName?: string }) {
+  constructor(args: { bang: boolean; fileName?: string }) {
     super();
     this.args = args;
   }
 
   async execute(vimState: VimState): Promise<void> {
     // TODO: Use `this.args`
-    reportFileInfo(vimState.cursors[0].start, vimState);
+    reportFileInfo(vimState.cursor.start, vimState);
   }
 }

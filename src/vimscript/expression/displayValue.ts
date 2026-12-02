@@ -1,6 +1,14 @@
 import { Value } from './types';
 
-export function displayValue(value: Value, topLevel = true): string {
+export function displayValue(value: Value): string {
+  return _displayValue(value, true);
+}
+
+function quote(str: string): string {
+  return `'${str.replaceAll("'", "''")}'`;
+}
+
+function _displayValue(value: Value, topLevel = false): string {
   switch (value.type) {
     case 'number':
       return value.value.toString();
@@ -13,26 +21,26 @@ export function displayValue(value: Value, topLevel = true): string {
       return result;
     }
     case 'string':
-      return topLevel ? value.value : `'${value.value.replace("'", "''")}'`;
+      return topLevel ? value.value : quote(value.value);
     case 'list':
-      return `[${value.items.map((v) => displayValue(v, false)).join(', ')}]`;
-    case 'dict_val':
+      return `[${value.items.map((v) => _displayValue(v, false)).join(', ')}]`;
+    case 'dictionary':
       return `{${[...value.items]
-        .map(([k, v]) => `'${k}': ${displayValue(v, false)}`)
+        .map(([k, v]) => `${quote(k)}: ${_displayValue(v, false)}`)
         .join(', ')}}`;
     case 'funcref':
       if (!value.arglist?.items.length) {
         if (value.dict) {
-          return `function('${value.name}', ${displayValue(value.dict)})`;
+          return `function('${value.name}', ${_displayValue(value.dict)})`;
         }
         return value.name;
       } else {
         if (value.dict) {
-          return `function('${value.name}', ${displayValue(value.arglist)}, ${displayValue(
+          return `function('${value.name}', ${_displayValue(value.arglist)}, ${_displayValue(
             value.dict,
           )})`;
         }
-        return `function('${value.name}', ${displayValue(value.arglist)})`;
+        return `function('${value.name}', ${_displayValue(value.arglist)})`;
       }
     case 'blob':
       return (

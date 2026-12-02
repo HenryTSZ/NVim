@@ -1,13 +1,14 @@
 import * as vscode from 'vscode';
 import { configuration } from '../configuration/configuration';
-import { ErrorCode, ForceStopRemappingError, VimError } from '../error';
+import { ForceStopRemappingError, VimError } from '../error';
 import { Mode } from '../mode/mode';
 import { ModeHandler } from '../mode/modeHandler';
 import { StatusBar } from '../statusBar';
 import { Logger } from '../util/logger';
 import { SpecialKeys } from '../util/specialKeys';
+import { timers } from '../util/timers';
 import { exCommandParser } from '../vimscript/exCommandParser';
-import { IKeyRemapping } from './iconfiguration';
+import { IKeyRemapping, KeyBindingsMapConfigKey, RemapMode } from './iconfiguration';
 
 interface IRemapper {
   /**
@@ -45,7 +46,7 @@ export class Remappers implements IRemapper {
 }
 
 export class Remapper implements IRemapper {
-  private readonly configKey: string;
+  private readonly configKey: KeyBindingsMapConfigKey;
   private readonly remappedModes: Mode[];
 
   /**
@@ -79,7 +80,7 @@ export class Remapper implements IRemapper {
    * there was a potential remap that never came or was broken, so we can
    * resend the keys again without allowing for a potential remap on the first
    * key, which means we won't get to the same state because the first key
-   * will be handled as an action (in this case a 'CommandInsertAfterCursor')
+   * will be handled as an action (in this case an 'Insert')
    */
   private hasPotentialRemap = false;
 
@@ -87,7 +88,7 @@ export class Remapper implements IRemapper {
     return this._isPotentialRemap;
   }
 
-  constructor(configKey: string, remappedModes: Mode[]) {
+  constructor(configKey: KeyBindingsMapConfigKey, remappedModes: Mode[]) {
     this.configKey = configKey;
     this.remappedModes = remappedModes;
   }
@@ -109,7 +110,7 @@ export class Remapper implements IRemapper {
       return false;
     }
 
-    const userDefinedRemappings = configuration[this.configKey] as Map<string, IKeyRemapping>;
+    const userDefinedRemappings = configuration[this.configKey];
 
     if (keys.at(-1) === SpecialKeys.TimeoutFinished) {
       // Timeout finished. Don't let an ambiguous or potential remap start another timeout again
@@ -279,7 +280,7 @@ export class Remapper implements IRemapper {
       vimState.recordedState.bufferedKeys = [...keys];
 
       // Create Timeout
-      vimState.recordedState.bufferedKeysTimeoutObj = setTimeout(() => {
+      vimState.recordedState.bufferedKeysTimeoutObj = timers.setTimeout(() => {
         void modeHandler.handleKeyEvent(SpecialKeys.TimeoutFinished);
       }, configuration.timeout);
       return true;
@@ -341,7 +342,7 @@ export class Remapper implements IRemapper {
       try {
         // Check maxMapDepth
         if (remapState.mapDepth >= configuration.maxmapdepth) {
-          const vimError = VimError.fromCode(ErrorCode.RecursiveMapping);
+          const vimError = VimError.RecursiveMapping();
           StatusBar.displayError(vimState, vimError);
           throw ForceStopRemappingError.fromVimError(vimError);
         }
@@ -505,7 +506,6 @@ export class Remapper implements IRemapper {
 
           if (commandString.slice(0, 1) === ':') {
             // Check if this is a vim command by looking for :
-            // TODO: Parse once & cache?
             const result = exCommandParser.parse(commandString);
             if (result.status) {
               if (result.value.lineRange) {
@@ -514,7 +514,7 @@ export class Remapper implements IRemapper {
                 await result.value.command.execute(vimState);
               }
             } else {
-              throw VimError.fromCode(ErrorCode.NotAnEditorCommand, commandString);
+              throw VimError.NotAnEditorCommand(commandString);
             }
             modeHandler.updateView();
           } else {
@@ -602,7 +602,7 @@ export class Remapper implements IRemapper {
   }
 }
 
-function keyBindingsConfigKey(mode: string): string {
+function keyBindingsConfigKey(mode: RemapMode): KeyBindingsMapConfigKey {
   return `${mode}ModeKeyBindingsMap`;
 }
 

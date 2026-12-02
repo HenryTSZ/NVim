@@ -1,6 +1,6 @@
-import { setupWorkspace } from './../../testUtils';
 import { Mode } from '../../../src/mode/mode';
 import { newTest, newTestSkip } from '../../testSimplifier';
+import { setupWorkspace, testEol } from './../../testUtils';
 
 suite('Motions in Normal Mode', () => {
   suiteSetup(setupWorkspace);
@@ -134,6 +134,13 @@ suite('Motions in Normal Mode', () => {
   });
 
   newTest({
+    title: 'Can handle 99[{ (past start of file)',
+    start: ['{{{|()}}}'],
+    keysPressed: '99[{',
+    end: ['|{{{()}}}'],
+  });
+
+  newTest({
     title: 'Can handle ]}',
     start: ['{(|)}'],
     keysPressed: ']}',
@@ -162,6 +169,13 @@ suite('Motions in Normal Mode', () => {
   });
 
   newTest({
+    title: 'Can handle 99]} (past end of file)',
+    start: ['{{{|()}}}'],
+    keysPressed: '99]}',
+    end: ['{{{()}}|}'],
+  });
+
+  newTest({
     title: "Can handle 'ge'",
     start: ['text tex|t'],
     keysPressed: '$ge',
@@ -175,7 +189,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: 'gg',
       end: [' |123456', ' 123456', ' 123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -184,7 +197,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '3gg',
       end: [' 123456', ' 123456', ' |123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -193,7 +205,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '9gg',
       end: [' 123456', ' 123456', ' |123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -202,7 +213,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: 'gg',
       end: [' 123|456', ' 123456', ' 123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -211,7 +221,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '3gg',
       end: [' 123456', ' 123456', ' 123|456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -220,7 +229,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '9gg',
       end: [' 123456', ' 123456', ' 123|456'],
-      endMode: Mode.Normal,
     });
   });
 
@@ -231,7 +239,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: 'G',
       end: [' 123456', ' 123456', ' |123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -240,7 +247,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '1G',
       end: [' |123456', ' 123456', ' 123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -249,7 +255,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '9G',
       end: [' 123456', ' 123456', ' |123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -258,7 +263,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: 'G',
       end: [' 123456', ' 123456', ' 123|456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -267,7 +271,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '1G',
       end: [' 123|456', ' 123456', ' 123456'],
-      endMode: Mode.Normal,
     });
 
     newTest({
@@ -276,7 +279,6 @@ suite('Motions in Normal Mode', () => {
       start: [' 123456', ' 123|456', ' 123456'],
       keysPressed: '9G',
       end: [' 123456', ' 123456', ' 123|456'],
-      endMode: Mode.Normal,
     });
   });
 
@@ -959,16 +961,13 @@ suite('Motions in Normal Mode', () => {
       end: ['ab|c', 'def', 'ghi'],
     });
 
-    // TODO(#4844): this fails on Windows due to \r\n
-    newTestSkip(
-      {
-        title: '`[count]go` goes to offset <count>, newlines disregarded',
-        start: ['abc', 'de|f', 'ghi'],
-        keysPressed: '10go',
-        end: ['abc', 'def', 'g|hi'],
-      },
-      process.platform === 'win32',
-    );
+    newTest({
+      title: '`[count]go` counts line endings',
+      start: ['abc', 'de|f', 'ghi'],
+      keysPressed: '10go',
+      // Vim counts a CRLF line ending as 2 bytes (see `:help go`)
+      end: testEol === '\r\n' ? ['abc', 'de|f', 'ghi'] : ['abc', 'def', 'g|hi'],
+    });
   });
 
   newTest({

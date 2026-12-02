@@ -31,13 +31,9 @@ type AddBreakpointFile = { type: 'file'; line: number; file: string };
 type AddBreakpointFunction = { type: 'func'; function: string };
 type AddBreakpointExpr = { type: 'expr'; expr: string };
 type AddBreakpoint =
-  | AddBreakpointHere
-  | AddBreakpointFile
-  | AddBreakpointFunction
-  | AddBreakpointExpr;
+  AddBreakpointHere | AddBreakpointFile | AddBreakpointFunction | AddBreakpointExpr;
 
-class AddBreakpointCommand extends ExCommand {
-  public override isRepeatableWithDot: boolean = false;
+export class AddBreakpointCommand extends ExCommand {
   private readonly addBreakpoint: AddBreakpoint;
 
   constructor(addBreakpoint: AddBreakpoint) {
@@ -91,8 +87,7 @@ type DelBreakpoint =
   | DelBreakpointFile
   | DelBreakpointHere;
 
-class DeleteBreakpointCommand extends ExCommand {
-  public override isRepeatableWithDot: boolean = false;
+export class DeleteBreakpointCommand extends ExCommand {
   private readonly delBreakpoint: DelBreakpoint;
 
   constructor(delBreakpoint: DelBreakpoint) {
@@ -152,9 +147,7 @@ class DeleteBreakpointCommand extends ExCommand {
 /**
  * List Breakpoints Command
  */
-class ListBreakpointsCommand extends ExCommand {
-  public override isRepeatableWithDot: boolean = false;
-
+export class ListBreakpointsCommand extends ExCommand {
   async execute(vimState: VimState): Promise<void> {
     const breakpoints = vscode.debug.breakpoints;
     type BreakpointQuickPick = { breakpointId: string } & vscode.QuickPickItem;

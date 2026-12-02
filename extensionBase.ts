@@ -107,8 +107,11 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
   extensionContext.subscriptions.push(StatusBar);
 
   // Load state
-  Register.loadFromDisk(handleLocal);
-  await Promise.all([ExCommandLine.loadHistory(context), SearchCommandLine.loadHistory(context)]);
+  await Promise.all([
+    Register.loadFromDisk(handleLocal),
+    ExCommandLine.loadHistory(context),
+    SearchCommandLine.loadHistory(context),
+  ]);
 
   const document = vscode.window.activeTextEditor?.document;
   if (document) {
@@ -120,7 +123,11 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
   registerEventListener(
     context,
     vscode.workspace.onDidChangeConfiguration,
-    async () => {
+    async (event) => {
+      // Settings we mirror from other sections, like `editor.tabSize`, are read when they're used
+      if (!event.affectsConfiguration('vim')) {
+        return;
+      }
       Logger.info('Configuration changed');
       await loadConfiguration();
     },
@@ -144,39 +151,21 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
       Logger.trace(`\t-${x.rangeLength}, +'${x.text}'`);
     }
 
-    if (event.contentChanges.length === 1) {
-      const change = event.contentChanges[0];
-
-      const anyLinesDeleted = change.range.start.line !== change.range.end.line;
-
-      if (anyLinesDeleted && change.text === '') {
+    for (const change of event.contentChanges) {
+      if (change.rangeLength > 0) {
         globalState.jumpTracker.handleTextDeleted(event.document, change.range);
-      } else if (!anyLinesDeleted && change.text.includes('\n')) {
-        globalState.jumpTracker.handleTextAdded(event.document, change.range, change.text);
-      } else {
-        // TODO: What to do here?
       }
-    } else {
-      // TODO: In this case, we should probably loop over the content changes...
+      if (change.text.length > 0) {
+        globalState.jumpTracker.handleTextAdded(event.document, change.range.start, change.text);
+      }
     }
 
+    const modeData = ModeHandlerMap.get(event.document.uri)?.vimState.modeData;
     // Change from VSCode editor should set document.isDirty to true but they initially don't!
     // There is a timing issue in VSCode codebase between when the isDirty flag is set and
     // when registered callbacks are fired. https://github.com/Microsoft/vscode/issues/11339
-    const contentChangeHandler = (modeHandler: ModeHandler) => {
-      if (modeHandler.vimState.currentMode === Mode.Insert) {
-        if (modeHandler.vimState.historyTracker.currentContentChanges === undefined) {
-          modeHandler.vimState.historyTracker.currentContentChanges = [];
-        }
-
-        modeHandler.vimState.historyTracker.currentContentChanges =
-          modeHandler.vimState.historyTracker.currentContentChanges.concat(event.contentChanges);
-      }
-    };
-
-    const mh = ModeHandlerMap.get(event.document.uri);
-    if (mh) {
-      contentChangeHandler(mh);
+    if (modeData?.mode === Mode.Insert) {
+      modeData.contentChanges.push(...event.contentChanges);
     }
   });
 
@@ -238,7 +227,7 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
 
       if (relativePath !== oldFileRegister) {
         if (oldFileRegister && oldFileRegister !== '') {
-          Register.setReadonlyRegister('#', oldFileRegister as string);
+          Register.setReadonlyRegister('#', oldFileRegister);
         }
         Register.setReadonlyRegister('%', relativePath);
       }
@@ -251,7 +240,7 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
         const mh = await getAndUpdateModeHandler(true);
         if (mh) {
           globalState.jumpTracker.handleFileJump(
-            lastClosedModeHandler ? Jump.fromStateNow(lastClosedModeHandler.vimState) : null,
+            lastClosedModeHandler ? Jump.fromStateNow(lastClosedModeHandler.vimState) : undefined,
             Jump.fromStateNow(mh.vimState),
           );
         }
@@ -405,7 +394,11 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
           mh.internalSelectionsTracker.stopIgnoringIntermediateSelections();
         }
         const text = compositionState.composingText;
-        await mh.handleMultipleKeyEvents(text.split(''));
+        if (compositionState.insertedText) {
+          await mh.handleMultipleKeyEvents([text]);
+        } else {
+          await mh.handleMultipleKeyEvents(text.split(''));
+        }
       }
       compositionState.reset();
     });
@@ -424,7 +417,7 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
       if (cmd) {
         await new ExCommandLine(cmd, mh.vimState.currentMode).run(mh.vimState);
       }
-      void mh.updateView();
+      mh.updateView();
     }
   });
 
@@ -455,7 +448,7 @@ export async function activate(context: vscode.ExtensionContext, handleLocal: bo
               command.command.slice(1, command.command.length),
               mh.vimState.currentMode,
             ).run(mh.vimState);
-            void mh.updateView();
+            mh.updateView();
           } else {
             await vscode.commands.executeCommand(command.command, command.args);
           }

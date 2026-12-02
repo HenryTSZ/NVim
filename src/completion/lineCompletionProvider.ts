@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 
-import { TextEditor } from './../textEditor';
-import { VimState } from '../state/vimState';
 import { Position } from 'vscode';
+import { PositionDiff } from '../common/motion/position';
+import { VimState } from '../state/vimState';
+import { TextEditor } from './../textEditor';
 
 /**
  * Return open text documents, with a given file at the top of the list.
@@ -42,14 +43,10 @@ const linesWithoutIndentation = (
     return sortPriority;
   };
 
-  return document
-    .getText()
-    .split('\n')
-    .map((text, line) => ({
-      sortPriority: distanceFromStartLine(line),
-      text: text.replace(/^[ \t]*/, ''),
-    }))
-    .sort((a, b) => (a.sortPriority > b.sortPriority ? 1 : -1));
+  return Array.from({ length: document.lineCount }, (_, line) => ({
+    sortPriority: distanceFromStartLine(line),
+    text: document.lineAt(line).text.replace(/^[ \t]*/, ''),
+  })).sort((a, b) => (a.sortPriority > b.sortPriority ? 1 : -1));
 };
 
 /**
@@ -157,16 +154,13 @@ export const lineCompletionProvider = {
       return;
     }
 
-    vimState.recordedState.transformer.delete(
+    vimState.recordedState.transformer.replace(
       new vscode.Range(
         TextEditor.getFirstNonWhitespaceCharOnLine(vimState.document, position.line),
         position.getLineEnd(),
       ),
+      selectedCompletion,
+      PositionDiff.endOfLine(),
     );
-
-    vimState.recordedState.transformer.addTransformation({
-      type: 'insertTextVSCode',
-      text: selectedCompletion,
-    });
   },
 };

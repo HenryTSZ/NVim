@@ -1,28 +1,52 @@
 import * as assert from 'assert';
+import { VimError } from '../../src/error';
 import {
+  add,
+  blob,
+  bool,
+  dictionary,
+  float,
+  funcCall,
   int,
+  lambda,
+  list,
+  listExpr,
+  multiply,
   negative,
   positive,
-  listExpr,
-  funcCall,
-  multiply,
-  add,
   str,
-  lambda,
   variable,
-  float,
-  bool,
-  list,
 } from '../../src/vimscript/expression/build';
+import { displayValue } from '../../src/vimscript/expression/displayValue';
 import { EvaluationContext } from '../../src/vimscript/expression/evaluate';
 import { expressionParser } from '../../src/vimscript/expression/parser';
 import { Expression, Value } from '../../src/vimscript/expression/types';
-import { displayValue } from '../../src/vimscript/expression/displayValue';
-import { ErrorCode, VimError } from '../../src/error';
+import { newTest } from '../testSimplifier';
+import { setupWorkspace } from '../testUtils';
+
+function removeIds(value: Value): unknown {
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+  const { id, ...rest } = value as any;
+  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+  const _value: any = { ...rest };
+
+  if (value.type === 'list') {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    _value.items = value.items.map(removeIds);
+  } else if (value.type === 'dictionary') {
+    const items = new Map<string, unknown>();
+    for (const [key, val] of value.items) {
+      items.set(key, removeIds(val));
+    }
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    _value.items = items;
+  }
+  return _value;
+}
 
 function exprTest(
   input: string,
-  asserts: { expr?: Expression } & ({ value?: Value; display?: string } | { error: ErrorCode }),
+  asserts: { expr?: Expression } & ({ value?: Value; display?: string } | { error: VimError }),
 ) {
   test(input, () => {
     try {
@@ -31,22 +55,22 @@ function exprTest(
         assert.deepStrictEqual(expression, asserts.expr);
       }
       if ('error' in asserts) {
-        const ctx = new EvaluationContext();
+        const ctx = new EvaluationContext(undefined);
         ctx.evaluate(expression);
       } else {
         if (asserts.value !== undefined) {
-          const ctx = new EvaluationContext();
-          assert.deepStrictEqual(ctx.evaluate(expression), asserts.value);
+          const ctx = new EvaluationContext(undefined);
+          assert.deepStrictEqual(removeIds(ctx.evaluate(expression)), removeIds(asserts.value));
         }
         if (asserts.display !== undefined) {
-          const ctx = new EvaluationContext();
+          const ctx = new EvaluationContext(undefined);
           assert.deepStrictEqual(displayValue(ctx.evaluate(expression)), asserts.display);
         }
       }
     } catch (e: unknown) {
       if (e instanceof VimError) {
         if ('error' in asserts) {
-          assert.deepStrictEqual(e.code, asserts.error);
+          assert.deepStrictEqual(e, asserts.error);
         } else {
           throw e;
         }
@@ -100,6 +124,10 @@ suite('Vimscript expressions', () => {
       exprTest('""', { expr: str('') });
       exprTest('"\\""', { expr: str('"') });
       exprTest('"one\\ntwo\\tthree"', { expr: str('one\ntwo\tthree') });
+      exprTest('"\\\\"', { expr: str('\\') }); // "\\" -> single backslash
+      exprTest('"\\n"', { expr: str('\n') });
+      exprTest('"\\t"', { expr: str('\t') });
+      exprTest('"hello world"', { expr: str('hello world') });
     });
 
     suite('Literal strings', () => {
@@ -112,31 +140,22 @@ suite('Vimscript expressions', () => {
 
     suite('Blobs', () => {
       exprTest('0z', {
-        expr: {
-          type: 'blob',
-          data: new Uint8Array([]),
-        },
+        value: blob(new Uint8Array([])),
       });
       exprTest('0zabcd', {
-        expr: {
-          type: 'blob',
-          data: new Uint8Array([171, 205]),
-        },
+        value: blob(new Uint8Array([171, 205])),
       });
       exprTest('0ZABCD', {
-        expr: {
-          type: 'blob',
-          data: new Uint8Array([171, 205]),
-        },
+        value: blob(new Uint8Array([171, 205])),
       });
       exprTest('0zAB.CD', {
-        expr: {
-          type: 'blob',
-          data: new Uint8Array([171, 205]),
-        },
+        value: blob(new Uint8Array([171, 205])),
+      });
+      exprTest('0z0123456789', {
+        value: blob(new Uint8Array([0x01, 0x23, 0x45, 0x67, 0x89])),
       });
       exprTest('0zabc', {
-        error: ErrorCode.BlobLiteralShouldHaveAnEvenNumberOfHexCharacters,
+        error: VimError.BlobLiteralShouldHaveAnEvenNumberOfHexCharacters(),
       });
     });
 
@@ -203,24 +222,33 @@ suite('Vimscript expressions', () => {
       });
 
       exprTest("['a','b','c'][1]", { value: str('b') });
+      exprTest("['a','b','c'][-1]", { value: str('c') });
+      exprTest("['a','b','c'][-3]", { value: str('a') });
+      exprTest("['a','b','c'][3]", { error: VimError.ListIndexOutOfRange(3) });
+      exprTest("['a','b','c'][-4]", { error: VimError.ListIndexOutOfRange(-4) });
 
       exprTest("#{one: 1, two: 2, three: 3}['one']", { value: int(1) });
       exprTest("#{one: 1, two: 2, three: 3}['two']", { value: int(2) });
       exprTest("#{one: 1, two: 2, three: 3}['three']", { value: int(3) });
       exprTest("#{one: 1, two: 2, three: 3}['four']", {
-        error: ErrorCode.KeyNotPresentInDictionary,
+        error: VimError.KeyNotPresentInDictionary('four'),
       });
 
       exprTest('0zABCD[0]', { value: int(171) });
       exprTest('0zABCD[1]', { value: int(205) });
-      // TODO: Blob, negative index
+      exprTest('0zABCD[-1]', { value: int(205) });
+      exprTest('0zABCD[2]', { error: VimError.BlobIndexOutOfRange(2) });
+      // Like Vim, report the index after counting from the end
+      exprTest('0zABCD[-3]', { error: VimError.BlobIndexOutOfRange(-1) });
     });
 
     suite('Entry', () => {
       exprTest('#{one: 1, two: 2, three: 3}.one', { value: int(1) });
       exprTest('#{one: 1, two: 2, three: 3}.two', { value: int(2) });
       exprTest('#{one: 1, two: 2, three: 3}.three', { value: int(3) });
-      exprTest('#{one: 1, two: 2, three: 3}.four', { error: ErrorCode.KeyNotPresentInDictionary });
+      exprTest('#{one: 1, two: 2, three: 3}.four', {
+        error: VimError.KeyNotPresentInDictionary('four'),
+      });
     });
 
     suite('Slice', () => {
@@ -284,6 +312,11 @@ suite('Vimscript expressions', () => {
           },
           value: str('abcde'),
         });
+
+        exprTest("'abcde'[1:10]", { value: str('bcde') });
+        exprTest("'abcde'[-10:]", { value: str('abcde') });
+        exprTest("'abcde'[0:-10]", { value: str('') });
+        exprTest("'abcde'[-7:-6]", { value: str('') });
       });
 
       suite('List', () => {
@@ -346,12 +379,26 @@ suite('Vimscript expressions', () => {
           },
           value: list([int(1), int(2), int(3), int(4), int(5)]),
         });
+
+        exprTest('[1,2,3][1:10]', { value: list([int(2), int(3)]) });
+        exprTest('[1,2,3][5:]', { value: list([]) });
+        // Unlike a String or Blob, a List is empty when the start is before the first item
+        exprTest('[1,2,3][-10:]', { value: list([]) });
+        exprTest('[1,2,3][0:-10]', { value: list([]) });
       });
 
       suite('Blob', () => {
         exprTest('0zDEADBEEF[1:2]', {
           display: '0zADBE',
         });
+        exprTest('0zABCD[1:]', { display: '0zCD' });
+        exprTest('0zABCD[:]', { display: '0zABCD' });
+        exprTest('0zABCD[-1:]', { display: '0zCD' });
+        exprTest('0zABCDEF[0:-2]', { display: '0zABCD' });
+        exprTest('0zABCD[0:10]', { display: '0zABCD' });
+        exprTest('0zABCD[-10:]', { display: '0zABCD' });
+        exprTest('0zABCD[5:]', { display: '0z' });
+        exprTest('0zABCD[1:0]', { display: '0z' });
       });
     });
 
@@ -389,9 +436,21 @@ suite('Vimscript expressions', () => {
         value: int(22848),
       });
 
+      exprTest('5/0', { value: int(Infinity) }); // TODO: Neovim returns `v:numbermax`
+      exprTest('-5/0', { value: int(-Infinity) }); // TODO: Neovim returns `v:numbermin`
+      exprTest('0/0', { value: int(NaN) }); // TODO: Neovim returns `v:numbermax`
+
+      // TODO: Grok what Neovim does with 5/0.0
+
       exprTest('4/5', { value: int(0) });
       exprTest('4/5.0', { display: '0.8' });
       exprTest('4.0/5', { display: '0.8' });
+
+      exprTest('10 - 3', { value: int(7) });
+      exprTest('3 - 10', { value: int(-7) });
+      exprTest('10 - 3.0', { display: '7.0' });
+      exprTest('1 + 2 + 3', { value: int(6) });
+      exprTest('1 + 2 - 3', { value: int(0) });
     });
 
     suite('Precedence', () => {
@@ -433,14 +492,49 @@ suite('Vimscript expressions', () => {
 
   suite('Comparisons', () => {
     suite('String equality', () => {
-      exprTest("'abc' == 'Abc'", { value: bool(false) }); // TODO: this should depend on 'ignorecase'
+      // 'ignorecase' is on in the test configuration
+      exprTest("'abc' == 'Abc'", { value: bool(true) });
       exprTest("'abc' ==# 'Abc'", { value: bool(false) });
       exprTest("'abc' ==? 'Abc'", { value: bool(true) });
+      exprTest("{s -> [s ==? 'x', s][1]}('ABC')", { value: str('ABC') });
     });
 
     suite('Pattern matching', () => {
       exprTest("'apple' =~ '^a.*e$'", { value: bool(true) });
+      exprTest("'apple' =~# '^a.*e$'", { value: bool(true) });
+      exprTest("'apple' =~# '^A.*E$'", { value: bool(false) });
+      exprTest("'apple' =~? '^A.*E$'", { value: bool(true) });
+      exprTest("'Apple' =~# 'apple'", { value: bool(false) });
+      exprTest("'   ' =~? '\\S'", { value: bool(false) });
       // TODO
+    });
+
+    suite('Pattern not-matching', () => {
+      exprTest("'apple' !~ '^a.*e$'", { value: bool(false) });
+      exprTest("'apple' !~ '^b'", { value: bool(true) });
+      exprTest("'foo' !~# '^F'", { value: bool(true) });
+      exprTest("'foo' !~? '^F'", { value: bool(false) });
+    });
+
+    suite('Numeric comparisons', () => {
+      exprTest('1 < 2', { value: bool(true) });
+      exprTest('2 < 1', { value: bool(false) });
+      exprTest('1 < 1', { value: bool(false) });
+      exprTest('1 <= 1', { value: bool(true) });
+      exprTest('2 <= 1', { value: bool(false) });
+      exprTest('1 <= 2', { value: bool(true) });
+      exprTest('2 > 1', { value: bool(true) });
+      exprTest('1 > 2', { value: bool(false) });
+      exprTest('1 > 1', { value: bool(false) });
+      exprTest('2 >= 2', { value: bool(true) });
+      exprTest('1 >= 2', { value: bool(false) });
+      exprTest('2 >= 1', { value: bool(true) });
+      exprTest('1 != 2', { value: bool(true) });
+      exprTest('1 != 1', { value: bool(false) });
+      exprTest('1.5 < 2.5', { value: bool(true) });
+      exprTest('2.5 < 1.5', { value: bool(false) });
+      exprTest('1.0 <= 1.0', { value: bool(true) });
+      exprTest('1.0 != 2.0', { value: bool(true) });
     });
 
     suite('Different types', () => {
@@ -448,14 +542,109 @@ suite('Vimscript expressions', () => {
       exprTest("4 is '4'", { value: bool(false) });
       exprTest('0 is []', { value: bool(false) });
       exprTest('0 is {}', { value: bool(false) });
+      exprTest('0 isnot 0', { value: bool(false) });
       exprTest('[4] == ["4"]', { value: bool(false) });
       exprTest('3.2 > 3', { value: bool(true) });
-      exprTest('5 == [5]', { error: ErrorCode.CanOnlyCompareListWithList });
-      exprTest('[] == {}', { error: ErrorCode.CanOnlyCompareListWithList });
-      exprTest('{} == []', { error: ErrorCode.CanOnlyCompareListWithList });
-      exprTest('{} == 10', { error: ErrorCode.CanOnlyCompareDictionaryWithDictionary });
-      exprTest('0 == 0z00', { error: ErrorCode.CanOnlyCompareBlobWithBlob });
+      exprTest('5 == [5]', { error: VimError.CanOnlyCompareListWithList() });
+      exprTest('[] == {}', { error: VimError.CanOnlyCompareListWithList() });
+      exprTest('{} == []', { error: VimError.CanOnlyCompareListWithList() });
+      exprTest('{} == 10', { error: VimError.CanOnlyCompareDictionaryWithDictionary() });
+      exprTest('0 == 0z00', { error: VimError.CanOnlyCompareBlobWithBlob() });
       exprTest('2 == function("abs")', { value: bool(false) });
+      exprTest('function("abs") == 1', { value: bool(false) });
+      exprTest('1 is 1.0', { value: bool(false) });
+      exprTest('1 == 1.0', { value: bool(true) });
+      exprTest("1.0 > 'x'", { error: VimError.UsingAStringAsAFloat() });
+      exprTest("'1.0' == 1.0", { error: VimError.UsingAStringAsAFloat() });
+
+      // Like Vim, check for a Blob, then a List, Dictionary, or Funcref
+      exprTest('[] == 0z00', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('0z00 == []', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('{} == 0z00', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('0z00 == {}', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('function("abs") == 0z00', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('0z00 == function("abs")', { error: VimError.CanOnlyCompareBlobWithBlob() });
+      exprTest('function("abs") == []', { error: VimError.CanOnlyCompareListWithList() });
+      exprTest('[] == function("abs")', { error: VimError.CanOnlyCompareListWithList() });
+      exprTest('function("abs") == {}', {
+        error: VimError.CanOnlyCompareDictionaryWithDictionary(),
+      });
+
+      exprTest('[] is {}', { value: bool(false) });
+      exprTest('[] isnot {}', { value: bool(true) });
+      exprTest('{} is 0z00', { value: bool(false) });
+      exprTest('function("abs") is 1', { value: bool(false) });
+
+      // Within a List or Dictionary, items of different types are never equal
+      exprTest('[1] == [1.0]', { value: bool(false) });
+      exprTest('[1.0] == [1]', { value: bool(false) });
+      exprTest('[1.0] == [1.0]', { value: bool(true) });
+      exprTest("{'a': 1} == {'a': '1'}", { value: bool(false) });
+      exprTest("[[1]] == [['1']]", { value: bool(false) });
+    });
+
+    suite('Strings', () => {
+      // 'ignorecase' is on in the test configuration
+      exprTest("'B' > 'a'", { value: bool(true) });
+      exprTest("'B' ># 'a'", { value: bool(false) });
+      exprTest("'abc' is 'ABC'", { value: bool(true) });
+      exprTest("'abc' is# 'ABC'", { value: bool(false) });
+      exprTest("'10' < '9'", { value: bool(true) });
+      exprTest("10 < '9'", { value: bool(false) });
+    });
+
+    suite('Pattern matching non-Strings', () => {
+      exprTest('1 =~ 1', { value: bool(true) });
+      exprTest("12 =~ '2'", { value: bool(true) });
+      // Like Vim, match against the Float as a String
+      exprTest("1.5 =~ '1'", { value: bool(true) });
+      exprTest('2.0 =~ 1', { value: bool(false) });
+      exprTest("1.0 =~ 'x'", { value: bool(false) });
+    });
+
+    suite('Lists, Dictionaries, and Blobs', () => {
+      exprTest('[1] < [2]', { error: VimError.InvalidOperationForList() });
+      exprTest('[1] =~ [1]', { error: VimError.InvalidOperationForList() });
+      exprTest('{} > {}', { error: VimError.InvalidOperationForDictionary() });
+      exprTest('0z00 > 0z00', { error: VimError.InvalidOperationForBlob() });
+
+      exprTest('[1] != [1]', { value: bool(false) });
+      exprTest('[1] is [1]', { value: bool(false) });
+      exprTest('[1, 2] == [1]', { value: bool(false) });
+      exprTest("['a'] == ['A']", { value: bool(true) });
+      exprTest("['a'] ==# ['A']", { value: bool(false) });
+      exprTest("{'a': 1} == {'b': 1}", { value: bool(false) });
+      exprTest("{'k': 'x'} == {'k': 'X'}", { value: bool(true) });
+      exprTest('0z01 == 0z01', { value: bool(true) });
+      exprTest('0z01 is 0z01', { value: bool(false) });
+      exprTest('0z0102 == 0z01', { value: bool(false) });
+    });
+
+    suite('Funcrefs', () => {
+      exprTest('function("abs") > function("abs")', {
+        error: VimError.InvalidOperationForFuncrefs(),
+      });
+      exprTest('function("abs") =~ function("abs")', {
+        error: VimError.InvalidOperationForFuncrefs(),
+      });
+
+      exprTest('function("abs") == function("abs")', { value: bool(true) });
+      exprTest('function("abs") == function("acos")', { value: bool(false) });
+      exprTest('function("abs") is function("abs")', { value: bool(true) });
+      exprTest('function("abs") is function("acos")', { value: bool(false) });
+
+      // A partial (with arguments or a Dictionary) is only identical to itself
+      exprTest('function("abs", [1]) == function("abs", [1])', { value: bool(true) });
+      exprTest('function("abs", [1]) == function("abs", [2])', { value: bool(false) });
+      exprTest('function("abs", [1]) == function("abs")', { value: bool(false) });
+      exprTest('function("abs", [1]) is function("abs", [1])', { value: bool(false) });
+      exprTest('{f -> f is f}(function("abs", [1]))', { value: bool(true) });
+      exprTest('function("abs", {}) == function("abs", {})', { value: bool(true) });
+      exprTest('function("abs", {}) == function("abs")', { value: bool(false) });
+      exprTest('function("abs", {}) is function("abs", {})', { value: bool(false) });
+
+      exprTest('{-> 1} == {-> 1}', { value: bool(false) });
+      exprTest('{f -> f is f}({-> 1})', { value: bool(true) });
     });
   });
 
@@ -487,8 +676,8 @@ suite('Vimscript expressions', () => {
         exprTest("!'0'", { value: int(1) });
         exprTest("!'1'", { value: int(0) });
         exprTest("!'xyz'", { value: int(1) });
-        exprTest('![]', { error: ErrorCode.UsingAListAsANumber });
-        exprTest('!{}', { error: ErrorCode.UsingADictionaryAsANumber });
+        exprTest('![]', { error: VimError.UsingAListAsANumber() });
+        exprTest('!{}', { error: VimError.UsingADictionaryAsANumber() });
       });
 
       suite('+', () => {
@@ -501,8 +690,8 @@ suite('Vimscript expressions', () => {
         exprTest("+'5'", { value: int(5) });
         exprTest("+'-5'", { value: int(-5) });
         exprTest("+'xyz'", { value: int(0) });
-        exprTest('+[]', { error: ErrorCode.UsingAListAsANumber });
-        exprTest('+{}', { error: ErrorCode.UsingADictionaryAsANumber });
+        exprTest('+[]', { error: VimError.UsingAListAsANumber() });
+        exprTest('+{}', { error: VimError.UsingADictionaryAsANumber() });
       });
 
       suite('-', () => {
@@ -515,8 +704,8 @@ suite('Vimscript expressions', () => {
         exprTest("-'5'", { value: int(-5) });
         exprTest("-'-5'", { value: int(5) });
         exprTest("-'xyz'", { value: int(-0) });
-        exprTest('-[]', { error: ErrorCode.UsingAListAsANumber });
-        exprTest('-{}', { error: ErrorCode.UsingADictionaryAsANumber });
+        exprTest('-[]', { error: VimError.UsingAListAsANumber() });
+        exprTest('-{}', { error: VimError.UsingADictionaryAsANumber() });
       });
     });
 
@@ -536,9 +725,9 @@ suite('Vimscript expressions', () => {
         exprTest('5 % 0', { value: int(0) });
         exprTest('-5 % 0', { value: int(0) });
 
-        exprTest('5.2 % 2.1', { error: ErrorCode.CannotUseModuloWithFloat });
-        exprTest('5.2 % 2', { error: ErrorCode.CannotUseModuloWithFloat });
-        exprTest('5 % 2.1', { error: ErrorCode.CannotUseModuloWithFloat });
+        exprTest('5.2 % 2.1', { error: VimError.CannotUseModuloWithFloat() });
+        exprTest('5.2 % 2', { error: VimError.CannotUseModuloWithFloat() });
+        exprTest('5 % 2.1', { error: VimError.CannotUseModuloWithFloat() });
       });
     });
   });
@@ -568,6 +757,14 @@ suite('Vimscript expressions', () => {
       exprTest("assert_match('^f.*o$', 'foobar')", FAIL);
 
       exprTest('assert_report("whatever")', FAIL);
+
+      exprTest('assert_notequal(1, 2)', PASS);
+      exprTest('assert_notequal(1, 1)', FAIL);
+      exprTest('assert_notequal("abc", "def")', PASS);
+      exprTest('assert_notequal("abc", "abc")', FAIL);
+
+      exprTest("assert_notmatch('^f.*o$', 'bar')", PASS);
+      exprTest("assert_notmatch('^f.*o$', 'foo')", FAIL);
     });
 
     suite('add', () => {
@@ -575,6 +772,14 @@ suite('Vimscript expressions', () => {
       exprTest('add(add(add([], 1), 2), 3)', { display: '[1, 2, 3]' });
 
       exprTest('add(0zABCD, 0xEF)', { display: '0zABCDEF' });
+    });
+
+    // TODO: byte2line()/line2byte()
+
+    suite('call', () => {
+      exprTest('call("abs", [-1])', { value: float(1) });
+      exprTest('call(function("abs"), [-1])', { value: float(1) });
+      exprTest('call("abs", 1)', { error: VimError.ListRequiredForArgument(2) });
     });
 
     suite('count', () => {
@@ -591,10 +796,22 @@ suite('Vimscript expressions', () => {
       exprTest('count(["apple", "banana", "Apple", "carrot", "APPLE"], "Apple", v:true, -1)', {
         value: int(1),
       });
+      exprTest('count([1,2,3,1], 1, 0, -4)', { value: int(2) });
+      exprTest('count([1,2,3,1], 1, 0, -5)', { error: VimError.ListIndexOutOfRange(-5) });
+      exprTest('count([1,2,3,1], 1, 0, 4)', { error: VimError.ListIndexOutOfRange(4) });
+      exprTest('count([], 1, 0, 0)', { value: int(0) });
+      exprTest('count(1, 1)', {
+        error: VimError.ArgumentOfFuncMustBeAListStringOrDictionary('count'),
+      });
 
       exprTest('count(#{a:3,b:2,c:3}, 3)', { value: int(2) });
       exprTest('count(#{apple:"apple",b:"banana",c:"APPLE"}, "apple")', { value: int(1) });
       exprTest('count(#{apple:"apple",b:"banana",c:"APPLE"}, "apple", v:true)', { value: int(2) });
+
+      exprTest('count("abcababaB", "ab")', { value: int(3) });
+      exprTest('count("abcababaB", "ab", v:true)', { value: int(4) });
+      exprTest('count("aaaaaaaaa", "aa")', { value: int(4) });
+      exprTest('count("abc", "")', { value: int(0) });
     });
 
     suite('empty', () => {
@@ -613,14 +830,23 @@ suite('Vimscript expressions', () => {
       exprTest('empty(0z00)', { value: bool(false) });
     });
 
+    suite('escape', () => {
+      exprTest("escape('abc', '')", {
+        value: str('abc'),
+      });
+      exprTest("escape('c:\\program files\\vim', ' \\')", {
+        value: str('c:\\\\program\\ files\\\\vim'),
+      });
+    });
+
     suite('function', () => {
       exprTest("function('abs')", { display: 'abs' });
       exprTest("function('abs', [])", { display: 'abs' });
       exprTest("function('abs', [-5])", { display: "function('abs', [-5])" });
-      exprTest("function('abs', -5)", { error: ErrorCode.SecondArgumentOfFunction });
-      exprTest("function('abs', '-5')", { error: ErrorCode.SecondArgumentOfFunction });
-      exprTest("function('abs', [], [])", { error: ErrorCode.ExpectedADict });
-      exprTest("function('abs', {}, {})", { error: ErrorCode.SecondArgumentOfFunction });
+      exprTest("function('abs', -5)", { error: VimError.SecondArgumentOfFunction() });
+      exprTest("function('abs', '-5')", { error: VimError.SecondArgumentOfFunction() });
+      exprTest("function('abs', [], [])", { error: VimError.ExpectedADict() });
+      exprTest("function('abs', {}, {})", { error: VimError.SecondArgumentOfFunction() });
       exprTest("function('abs', [], {})", { display: "function('abs', {})" });
       exprTest("function('abs', [], #{x:5})", { display: "function('abs', {'x': 5})" });
 
@@ -630,11 +856,23 @@ suite('Vimscript expressions', () => {
       exprTest("function('or', [1])(64)", { value: int(65) });
     });
 
+    suite('flatten', () => {
+      exprTest('flatten([1, [2, [3, 4]], 5])', { display: '[1, 2, 3, 4, 5]' });
+      exprTest('flatten([1, [2, [3, 4]], 5], 1)', { display: '[1, 2, [3, 4], 5]' });
+      exprTest('flatten([1, [2, [3, 4]], 5], 0)', { display: '[1, [2, [3, 4]], 5]' });
+
+      exprTest('flatten({})', { error: VimError.ArgumentMustBeAList('flatten') });
+      exprTest('flatten({}, -1)', { error: VimError.ArgumentMustBeAList('flatten') });
+      exprTest('flatten([], -2)', { error: VimError.MaxDepthMustBeANonNegativeNumber() });
+    });
+
     suite('float2nr', () => {
       exprTest('float2nr(123)', { value: int(123) });
       exprTest('float2nr(40.0)', { value: int(40) });
       exprTest('float2nr(65.7)', { value: int(65) });
       exprTest('float2nr(-20.7)', { value: int(-20) });
+
+      // TODO: Infinity, -Infinity, NaN
     });
 
     suite('fmod', () => {
@@ -645,16 +883,28 @@ suite('Vimscript expressions', () => {
       exprTest('fmod(-4.2, -1.0)', { display: '-0.2' });
     });
 
+    suite('fullcommand', () => {
+      for (const cmd of ['s', 'sub', ':%substitute', ': 1,3 s', 's/a/b/g']) {
+        exprTest(`fullcommand('${cmd}')`, { value: str('substitute') });
+      }
+      // Arguments aren't parsed, so a command that requires them still works
+      exprTest(`fullcommand('norm')`, { value: str('normal') });
+      exprTest(`fullcommand('notarealthing')`, { value: str('') });
+    });
+
     suite('get', () => {
       exprTest('get([2,4,6], 1)', { value: int(4) });
       exprTest('get([2,4,6], -1)', { value: int(6) });
       exprTest('get([2,4,6], 3)', { value: int(0) });
       exprTest('get([2,4,6], 3, 999)', { value: int(999) });
+      exprTest('get([2,4,6], -4)', { value: int(0) });
+      exprTest('get([2,4,6], -4, 999)', { value: int(999) });
 
       exprTest('get(0zABCDEF, 1)', { value: int(205) });
       exprTest('get(0zABCDEF, -1)', { value: int(239) });
       exprTest('get(0zABCDEF, 3)', { value: int(-1) });
       exprTest('get(0zABCDEF, 3, 999)', { value: int(999) });
+      exprTest('get(0zABCDEF, -4)', { value: int(-1) });
 
       exprTest('get(#{a: 1, b: 2, c: 3}, "b")', { value: int(2) });
       exprTest('get(#{a: 1, b: 2, c: 3}, "x")', { value: int(0) });
@@ -666,6 +916,12 @@ suite('Vimscript expressions', () => {
       exprTest('has_key(#{a:1, b:2, c:3}, "d")', { value: bool(false) });
     });
 
+    suite('id', () => {
+      exprTest('id(2+2) == id(4)', { value: bool(true) });
+      exprTest('id(2+2) == id(5)', { value: bool(false) });
+      // TODO: Everything else
+    });
+
     suite('index', () => {
       exprTest('index(["a","b","c"], "c")', { value: int(2) });
       exprTest('index(["a","b","c"], "k")', { value: int(-1) });
@@ -673,19 +929,31 @@ suite('Vimscript expressions', () => {
       exprTest('index(["A","C","D","C"], "C", 2)', { value: int(3) });
       exprTest('index(["A","C","D","C"], "C", -2)', { value: int(3) });
       exprTest('index(["A","C","D","C"], "C", 5)', { value: int(-1) });
+      exprTest('index(["A","C","D","C"], "C", -10)', { value: int(-1) });
     });
 
     suite('insert', () => {
       exprTest('insert([1,2,3], 4)', { display: '[4, 1, 2, 3]' });
       exprTest('insert([1,2,3], 4, 2)', { display: '[1, 2, 4, 3]' });
+      exprTest('insert([1,2,3], 4, 3)', { display: '[1, 2, 3, 4]' });
+      exprTest('insert([1,2,3], 4, -1)', { display: '[1, 2, 4, 3]' });
+      exprTest('insert([1,2,3], 4, -3)', { display: '[4, 1, 2, 3]' });
+      exprTest('insert([1,2,3], 4, 4)', { error: VimError.ListIndexOutOfRange(4) });
+      exprTest('insert([1,2,3], 4, -4)', { error: VimError.ListIndexOutOfRange(-4) });
       exprTest('insert(insert(insert([], 1), 2), 3)', { display: '[3, 2, 1]' });
 
       exprTest('insert(0zABCD, 0xEF)', { display: '0zEFABCD' });
       exprTest('insert(0zABCD, 0xEF, 1)', { display: '0zABEFCD' });
+      exprTest('insert(0zABCD, 0xEF, 2)', { display: '0zABCDEF' });
+      // Unlike a List, a Blob doesn't take a negative index
+      exprTest('insert(0zABCD, 0xEF, -1)', { error: VimError.InvalidArgument475('-1') });
     });
 
     suite('invert', () => {
+      exprTest('invert(0)', { value: int(-1) });
+      exprTest('invert(-1)', { value: int(0) });
       exprTest('invert(123)', { value: int(-124) });
+      exprTest('invert(-124)', { value: int(123) });
     });
 
     suite('isnan/isinf', () => {
@@ -702,6 +970,25 @@ suite('Vimscript expressions', () => {
       exprTest('join([1,2,3], ",")', { value: str('1,2,3') });
     });
 
+    suite('json_decode', () => {
+      exprTest(`json_decode('[1, 2.3, {"a": "apple", "b": [{}]}]')`, {
+        value: list([
+          int(1),
+          float(2.3),
+          dictionary(
+            new Map<string, Value>([
+              ['a', str('apple')],
+              ['b', list([dictionary(new Map())])],
+            ]),
+          ),
+        ]),
+      });
+    });
+
+    suite('json_encode', () => {
+      exprTest('json_encode([1, 2.3, #{a: 1, b: 2}])', { value: str('[1,2.3,{"a":1,"b":2}]') }); // TODO: Fix whitespace
+    });
+
     suite('len', () => {
       exprTest('len(12345)', { value: int(5) });
       exprTest('len(012345)', { value: int(4) });
@@ -709,7 +996,7 @@ suite('Vimscript expressions', () => {
       exprTest('len("hello world!")', { value: int(12) });
       exprTest('len([5, 2, 3, 7])', { value: int(4) });
       exprTest('len(#{a:1, b:2, c:3})', { value: int(3) });
-      exprTest('len(function("abs"))', { error: ErrorCode.InvalidTypeForLen });
+      exprTest('len(function("abs"))', { error: VimError.InvalidTypeForLen() });
     });
 
     suite('map', () => {
@@ -738,27 +1025,27 @@ suite('Vimscript expressions', () => {
       exprTest('max({})', { value: int(0) });
       exprTest('max([4, 3, 1, 5, 2])', { value: int(5) });
       exprTest('max(#{ten:10,twenty:20,thirty:30})', { value: int(30) });
-      exprTest('max([1.2, 1.5])', { error: ErrorCode.UsingAFloatAsANumber });
-      exprTest("max('1,2,3')", { error: ErrorCode.ArgumentOfMaxMustBeAListOrDictionary });
+      exprTest('max([1.2, 1.5])', { error: VimError.UsingAFloatAsANumber() });
+      exprTest("max('1,2,3')", { error: VimError.ArgumentOfFuncMustBeAListOrDictionary('max') });
     });
     suite('min', () => {
       exprTest('min([])', { value: int(0) });
       exprTest('min({})', { value: int(0) });
       exprTest('min([4, 3, 1, 5, 2])', { value: int(1) });
       exprTest('min(#{ten:10,twenty:20,thirty:30})', { value: int(10) });
-      exprTest('min([1.2, 1.5])', { error: ErrorCode.UsingAFloatAsANumber });
-      exprTest("min('1,2,3')", { error: ErrorCode.ArgumentOfMaxMustBeAListOrDictionary });
+      exprTest('min([1.2, 1.5])', { error: VimError.UsingAFloatAsANumber() });
+      exprTest("min('1,2,3')", { error: VimError.ArgumentOfFuncMustBeAListOrDictionary('min') });
     });
 
     suite('tolower', () => {
       exprTest("tolower('Hello, World!')", { display: 'hello, world!' });
       exprTest('tolower(123)', { display: '123' });
-      exprTest('tolower(1.23)', { error: ErrorCode.UsingFloatAsAString });
+      exprTest('tolower(1.23)', { error: VimError.UsingFloatAsAString() });
     });
     suite('toupper', () => {
       exprTest("toupper('Hello, World!')", { display: 'HELLO, WORLD!' });
       exprTest('toupper(123)', { display: '123' });
-      exprTest('toupper(1.23)', { error: ErrorCode.UsingFloatAsAString });
+      exprTest('toupper(1.23)', { error: VimError.UsingFloatAsAString() });
     });
 
     suite('range', () => {
@@ -768,12 +1055,19 @@ suite('Vimscript expressions', () => {
       exprTest('range(2, -2, -1)', { display: '[2, 1, 0, -1, -2]' });
       exprTest('range(2, -2, -2)', { display: '[2, 0, -2]' });
       exprTest('range(0)', { display: '[]' });
-      exprTest('range(1, 10, 0)', { error: ErrorCode.StrideIsZero });
-      exprTest('range(2, 0)', { error: ErrorCode.StartPastEnd });
-      exprTest('range(0, 2, -1)', { error: ErrorCode.StartPastEnd });
+      exprTest('range(1, 10, 0)', { error: VimError.StrideIsZero() });
+      exprTest('range(2, 0)', { error: VimError.StartPastEnd() });
+      exprTest('range(0, 2, -1)', { error: VimError.StartPastEnd() });
     });
 
-    // TODO: remove()
+    suite('remove', () => {
+      exprTest('remove([1, 2, 3], 0)', { value: int(1) });
+      exprTest('remove([1, 2, 3], 1)', { value: int(2) });
+      exprTest('remove([1, 2, 3], -1)', { value: int(3) });
+      exprTest('remove([1, 2, 3], 3)', { error: VimError.ListIndexOutOfRange(3) });
+      exprTest('remove([1, 2, 3], -4)', { error: VimError.ListIndexOutOfRange(-4) });
+      exprTest('remove(#{a:1, b:2}, "a")', { value: int(1) });
+    });
 
     suite('repeat', () => {
       exprTest('repeat(3, 5)', { display: '33333' });
@@ -782,12 +1076,22 @@ suite('Vimscript expressions', () => {
       exprTest('repeat([], 3)', { display: '[]' });
       exprTest('repeat([1,2], 3)', { display: '[1, 2, 1, 2, 1, 2]' });
       exprTest('repeat(range(2,6,2), 3)', { display: '[2, 4, 6, 2, 4, 6, 2, 4, 6]' });
-      exprTest('repeat(1.0, 3)', { error: ErrorCode.UsingFloatAsAString });
+      exprTest('repeat(1.0, 3)', { error: VimError.UsingFloatAsAString() });
     });
 
     suite('reverse', () => {
       exprTest('reverse([1, 2, 3])', { display: '[3, 2, 1]' });
       exprTest('reverse(0zABCDEF)', { display: '0zEFCDAB' });
+    });
+
+    suite('str2float', () => {
+      exprTest('str2float("5IGNORED")', { value: float(5.0) });
+      exprTest('str2float("2.34IGNORED")', { value: float(2.34) });
+      exprTest('str2float("infIGNORED")', { value: float(Infinity) });
+      exprTest('str2float("-infIGNORED")', { value: float(-Infinity) });
+      exprTest('str2float("nanIGNORED")', { value: float(NaN) });
+      exprTest('str2float("12,345.67")', { value: float(12.0) });
+      exprTest('str2float("1.2e4")', { value: float(12000) });
     });
 
     suite('str2list', () => {
@@ -802,13 +1106,24 @@ suite('Vimscript expressions', () => {
       exprTest('str2nr("123", 10)', { value: int(123) });
       exprTest('str2nr("DEADBEEF", 16)', { value: int(3735928559) });
       exprTest('str2nr("DEADBEEF", 10)', { value: int(0) });
-      exprTest('str2nr("DEADBEEF", 9)', { error: ErrorCode.InvalidArgument474 });
+      exprTest('str2nr("DEADBEEF", 9)', { error: VimError.InvalidArgument474() });
+
+      exprTest('str2nr("0xDEADBEEF", 16)', { value: int(3735928559) });
+      exprTest('str2nr("0XDEADBEEF", 16)', { value: int(3735928559) });
+      exprTest('str2nr("0o123", 8)', { value: int(83) });
+      exprTest('str2nr("0O123", 8)', { value: int(83) });
+      exprTest('str2nr("0b1001010110", 2)', { value: int(598) });
+      exprTest('str2nr("0B1001010110", 2)', { value: int(598) });
     });
 
     suite('stridx', () => {
       exprTest('stridx("0123456789", "6")', { value: int(6) });
       exprTest('stridx("0123456789", "456")', { value: int(4) });
       exprTest('stridx("0123456789", "X")', { value: int(-1) });
+      exprTest('stridx("0123456789", "6", 5)', { value: int(6) });
+      exprTest('stridx("0123456789", "6", 7)', { value: int(-1) });
+      exprTest('stridx("abcabc", "b")', { value: int(1) });
+      exprTest('stridx("abcabc", "b", 2)', { value: int(4) });
     });
 
     suite('string', () => {
@@ -817,13 +1132,15 @@ suite('Vimscript expressions', () => {
       exprTest('string(123.0)', { value: str('123.0') });
       exprTest('string([1,2,3])', { value: str('[1, 2, 3]') });
       exprTest('string(#{a:1,b:2})', { value: str("{'a': 1, 'b': 2}") });
+      exprTest('string(["\'a\'"])', { value: str("['\'\'a\'\'']") });
+      exprTest('string({"\'a\'": 1})', { value: str("{'\'\'a\'\'': 1}") });
     });
 
     suite('strlen', () => {
       exprTest('strlen("")', { value: int(0) });
       exprTest('strlen("654321")', { value: int(6) });
       exprTest('strlen(654321)', { value: int(6) });
-      exprTest('strlen([1,2,3])', { error: ErrorCode.UsingListAsAString });
+      exprTest('strlen([1,2,3])', { error: VimError.UsingListAsAString() });
     });
 
     suite('strpart', () => {
@@ -845,8 +1162,11 @@ suite('Vimscript expressions', () => {
     });
 
     suite('tr', () => {
-      exprTest("tr('whatever', 'short', 'longer')", { error: ErrorCode.InvalidArgument475 });
+      exprTest("tr('whatever', 'short', 'longer')", {
+        error: VimError.InvalidArgument475('short'),
+      });
       exprTest("tr('hello there', 'ht', 'HT')", { value: str('Hello THere') });
+      exprTest("tr('hello there', 'ht')", { error: VimError.NotEnoughArgs('tr') });
     });
 
     suite('trim', () => {
@@ -858,8 +1178,13 @@ suite('Vimscript expressions', () => {
     });
 
     suite('uniq', () => {
-      // exprTest("uniq([1,2,1,1,1,'1',3,2,2,3])", { display: "[1, 2, 1, '1', 3, 2, 3]" });
-      // TODO
+      exprTest('uniq([1, 2, 3])', { display: '[1, 2, 3]' });
+      exprTest('uniq({})', { error: VimError.ArgumentMustBeAList('uniq') });
+      exprTest('uniq([1, 1, 2, 2, 3, 3])', { display: '[1, 2, 3]' });
+      exprTest('uniq([1, 2, 1, 3, 2, 3])', { display: '[1, 2, 1, 3, 2, 3]' });
+      exprTest("uniq([1, '1'])", { display: "[1, '1']" });
+      exprTest("uniq(['1', 1])", { display: "['1', 1]" });
+      exprTest("uniq([1, 2, 1, 1, 1, '1', 3, 2, 2, 3])", { display: "[1, 2, 1, '1', 3, 2, 3]" });
     });
 
     suite('floor/ceil/round/trunc', () => {
@@ -895,6 +1220,7 @@ suite('Vimscript expressions', () => {
 
     suite('sort', () => {
       exprTest('sort([])', { value: list([]) });
+      exprTest('sort({})', { error: VimError.ArgumentMustBeAList('sort') });
 
       exprTest("sort(['A', 'c', 'B', 'a', 'C', 'b'])", {
         display: "['A', 'B', 'C', 'a', 'b', 'c']",
@@ -910,6 +1236,141 @@ suite('Vimscript expressions', () => {
       exprTest('sort([4,2,1,3,5], {x,y->x-y})', { display: '[1, 2, 3, 4, 5]' });
       exprTest('sort([4,2,1,3,5], {x,y->y-x})', { display: '[5, 4, 3, 2, 1]' });
       // TODO
+    });
+
+    suite('abs', () => {
+      exprTest('abs(-5)', { value: float(5) });
+      exprTest('abs(5)', { value: float(5) });
+      exprTest('abs(-3.5)', { value: float(3.5) });
+      exprTest('abs(0)', { value: float(0) });
+    });
+
+    suite('and/or/xor', () => {
+      exprTest('and(0xff, 0x0f)', { value: int(15) });
+      exprTest('and(0b1010, 0b1100)', { value: int(8) });
+      exprTest('and(0, 0xff)', { value: int(0) });
+      exprTest('or(0xf0, 0x0f)', { value: int(255) });
+      exprTest('or(0b1010, 0b0101)', { value: int(15) });
+      exprTest('or(0, 0)', { value: int(0) });
+      exprTest('xor(0xff, 0x0f)', { value: int(240) });
+      exprTest('xor(0b1010, 0b1010)', { value: int(0) });
+      exprTest('xor(0b1010, 0b0101)', { value: int(15) });
+    });
+
+    suite('copy/deepcopy', () => {
+      exprTest('copy([1, 2, 3])', { value: list([int(1), int(2), int(3)]) });
+      exprTest('deepcopy([1, 2, 3])', { value: list([int(1), int(2), int(3)]) });
+      exprTest("copy('hello')", { value: str('hello') });
+      exprTest("deepcopy('hello')", { value: str('hello') });
+      exprTest('copy(42)', { value: int(42) });
+    });
+
+    suite('eval', () => {
+      exprTest("eval('1 + 2')", { value: int(3) });
+      exprTest('eval(\'"hello"\')', { value: str('hello') });
+      exprTest("eval('[1, 2, 3]')", { value: list([int(1), int(2), int(3)]) });
+      exprTest("eval('#{a: 1}')", { display: "{'a': 1}" });
+    });
+
+    suite('exp/log/log10/pow', () => {
+      exprTest('exp(0)', { value: float(1) });
+      exprTest('log(1)', { value: float(0) });
+      exprTest('log10(1)', { value: float(0) });
+      exprTest('log10(100)', { value: float(2) });
+      exprTest('pow(2, 10)', { value: float(1024) });
+      exprTest('pow(9, 0.5)', { value: float(3) });
+      exprTest('pow(2, 0)', { value: float(1) });
+    });
+
+    suite('Trigonometric', () => {
+      exprTest('sin(0)', { value: float(0) });
+      exprTest('cos(0)', { value: float(1) });
+      exprTest('tan(0)', { value: float(0) });
+      exprTest('asin(0)', { value: float(0) });
+      exprTest('acos(1)', { value: float(0) });
+      exprTest('atan2(0, 1)', { value: float(0) });
+      exprTest('sinh(0)', { value: float(0) });
+      exprTest('cosh(0)', { value: float(1) });
+      exprTest('tanh(0)', { value: float(0) });
+    });
+
+    suite('has', () => {
+      exprTest("has('vscode')", { value: bool(true) });
+      exprTest("has('nvim')", { value: bool(false) });
+      exprTest("has('gui')", { value: bool(false) });
+    });
+
+    suite('type', () => {
+      exprTest('type(0)', { value: int(0) });
+      exprTest("type('str')", { value: int(1) });
+      exprTest("type(function('abs'))", { value: int(2) });
+      exprTest('type([])', { value: int(3) });
+      exprTest('type({})', { value: int(4) });
+      exprTest('type(0.0)', { value: int(5) });
+      exprTest('type(0z)', { value: int(8) });
+    });
+
+    suite('flattennew', () => {
+      exprTest('flattennew([1, [2, [3, 4]], 5])', { display: '[1, 2, 3, 4, 5]' });
+      exprTest('flattennew([1, [2, [3, 4]], 5], 1)', { display: '[1, 2, [3, 4], 5]' });
+      exprTest('flattennew([1, [2, [3, 4]], 5], 0)', { display: '[1, [2, [3, 4]], 5]' });
+      exprTest('flattennew({})', { error: VimError.ArgumentMustBeAList('flatten') });
+    });
+
+    suite('mapnew', () => {
+      exprTest('mapnew([10, 20, 30], {k, v -> v * 2})', { display: '[20, 40, 60]' });
+      exprTest("mapnew([10, 20, 30], 'v:val + 1')", { display: '[11, 21, 31]' });
+      exprTest("mapnew([10, 20, 30], 'v:key')", { value: list([int(0), int(1), int(2)]) });
+    });
+  });
+
+  suite('Builtin functions that need an editor', () => {
+    suiteSetup(async () => {
+      await setupWorkspace();
+    });
+
+    suite('mode', () => {
+      newTest({
+        title: 'mode() on the command line',
+        start: ['|'],
+        keysPressed: ':echo mode()\n',
+        end: ['|'],
+        statusBar: 'c',
+      });
+      newTest({
+        title: 'mode() with an argument',
+        start: ['|'],
+        keysPressed: ':echo mode(1)\n',
+        end: ['|'],
+        statusBar: 'c',
+      });
+      newTest({
+        title: 'mode() with too many arguments',
+        start: ['|'],
+        keysPressed: ':echo mode(1, 2)\n',
+        end: ['|'],
+        statusBar: VimError.TooManyArgs('mode').toString(),
+      });
+    });
+
+    suite('Error messages', () => {
+      newTest({
+        title: 'Name the function with parentheses',
+        start: ['|'],
+        keysPressed: ':echo sort({})\n',
+        end: ['|'],
+        statusBar: 'E686: Argument of sort() must be a List',
+      });
+    });
+
+    suite('visualmode', () => {
+      newTest({
+        title: 'visualmode() after Visual Line mode',
+        start: ['|abc'],
+        keysPressed: 'V<Esc>:echo visualmode()\n',
+        end: ['|abc'],
+        statusBar: 'V',
+      });
     });
   });
 });

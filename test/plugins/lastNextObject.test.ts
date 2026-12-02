@@ -36,6 +36,7 @@ suite('lastNextObject plugin', () => {
           targets: {
             enable: true,
             bracketObjects: { enable: true },
+            separatorObjects: { enable: false },
             smartQuotes: {
               enable: false,
               breakThroughLines: false,

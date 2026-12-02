@@ -8,64 +8,57 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      # Creating the GitHub release needs write access
+      contents: write
+      # Publishing to the VS Code Marketplace authenticates with an OIDC token
+      id-token: write
     steps:
       - name: Checkout VSCodeVim
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
 
       - name: Set up Node.js
-        uses: actions/setup-node@v3
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
-          cache: yarn
+          node-version: 24
+          cache: pnpm
 
       - name: Install dependencies
-        run: yarn install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Lint
-        run: yarn lint
+        run: pnpm lint
 
       - name: Build
-        run: gulp webpack
+        run: pnpm build
 
       - name: Test
         run: |
-          gulp prepare-test
-          xvfb-run -a yarn test
+          pnpm build-test
+          xvfb-run -a pnpm test
+
+      - name: Test web extension
+        run: pnpm test-web
 
       - name: Build extension package
         id: build_vsix
         run: |
-          yarn package;
-          echo ::set-output name=vsix_path::$(ls *.vsix);
+          pnpm package
+          echo "vsix_path=$(ls *.vsix)" >> "$GITHUB_OUTPUT"
 
       - name: Create release on GitHub
-        id: create_release
-        uses: actions/create-release@v1
+        run: gh release create "$GITHUB_REF_NAME" "$VSIX_PATH" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.ref }}
-          release_name: ${{ github.ref }}
-          draft: false
-          prerelease: false
-
-      - name: Upload .vsix as release asset to GitHub
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ${{ steps.build_vsix.outputs.vsix_path }}
-          asset_name: ${{ steps.build_vsix.outputs.vsix_path }}
-          asset_content_type: application/zip
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VSIX_PATH: ${{ steps.build_vsix.outputs.vsix_path }}
 
       - name: Publish to VSCode Extension Marketplace
-        run: yarn run vsce publish --yarn
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: pnpm vsce publish --oidc --packagePath ${{ steps.build_vsix.outputs.vsix_path }}
 
       - name: Publish to Open VSX Registry
-        uses: HaaLeo/publish-vscode-extension@v1
-        id: publishToOpenVSX
-        with:
-          pat: ${{ secrets.OPEN_VSX_TOKEN }}
+        run: pnpm ovsx publish --packagePath ${{ steps.build_vsix.outputs.vsix_path }}
+        env:
+          OVSX_PAT: ${{ secrets.OPEN_VSX_TOKEN }}

@@ -1,14 +1,14 @@
 // eslint-disable-next-line id-denylist
 import { all, alt, optWhitespace, Parser, seq, string, whitespace } from 'parsimmon';
+import { dirname, isAbsolute, resolve as path_resolve } from 'path';
 import { SUPPORT_READ_COMMAND } from 'platform/constants';
 import { readFileAsync } from 'platform/fs';
 import { VimState } from '../../state/vimState';
 import { ExCommand } from '../../vimscript/exCommand';
 import { fileNameParser, FileOpt, fileOptParser } from '../../vimscript/parserUtils';
 
-export type IReadCommandArguments = {
-  opt: FileOpt;
-} & ({ cmd: string } | { file: string } | object);
+export type IReadCommandArguments =
+  { opt: FileOpt; cmd: string } | { opt: FileOpt; file: string } | { opt: FileOpt };
 
 //
 //  Implements :read and :read!
@@ -17,21 +17,17 @@ export type IReadCommandArguments = {
 //
 export class ReadCommand extends ExCommand {
   public static readonly argParser: Parser<ReadCommand> = seq(
-    whitespace.then(fileOptParser).fallback([]),
+    whitespace.then(fileOptParser).fallback<FileOpt>([]),
     optWhitespace
       .then(
         alt<{ cmd: string } | { file: string }>(
           string('!')
             .then(all)
-            .map((cmd) => {
-              return { cmd };
-            }),
-          fileNameParser.map((file) => {
-            return { file };
-          }),
+            .map((cmd) => ({ cmd })),
+          fileNameParser.map((file) => ({ file })),
         ),
       )
-      .fallback(undefined),
+      .fallback({}),
   ).map(([opt, other]) => new ReadCommand({ opt, ...other }));
 
   private readonly arguments: IReadCommandArguments;
@@ -58,7 +54,11 @@ export class ReadCommand extends ExCommand {
 
   async getTextToInsert(vimState: VimState): Promise<string> {
     if ('file' in this.arguments) {
-      return readFileAsync(this.arguments.file, 'utf8');
+      const filePath = isAbsolute(this.arguments.file)
+        ? this.arguments.file
+        : path_resolve(dirname(vimState.document.uri.fsPath), this.arguments.file);
+
+      return readFileAsync(filePath, 'utf8');
     } else if ('cmd' in this.arguments) {
       if (this.arguments.cmd.length > 0) {
         if (SUPPORT_READ_COMMAND) {

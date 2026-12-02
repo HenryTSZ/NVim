@@ -1,9 +1,9 @@
 import { alt, optWhitespace, Parser, seq, whitespace } from 'parsimmon';
 import * as vscode from 'vscode';
 
-import * as error from '../../error';
+import { VimError } from '../../error';
 import { VimState } from '../../state/vimState';
-import { StatusBar } from '../../statusBar';
+import { findTabInActiveTabGroup } from '../../util/util';
 import { ExCommand } from '../../vimscript/exCommand';
 import { bangParser, fileNameParser, numberParser } from '../../vimscript/parserUtils';
 
@@ -30,31 +30,57 @@ export class BufferDeleteCommand extends ExCommand {
 
   async execute(vimState: VimState): Promise<void> {
     if (vimState.document.isDirty && !this.arguments.bang) {
-      throw error.VimError.fromCode(error.ErrorCode.NoWriteSinceLastChange);
+      throw VimError.NoWriteSinceLastChange();
     }
 
-    if (this.arguments.buffers.length === 0) {
-      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
-    } else {
-      for (const buffer of this.arguments.buffers) {
-        if (typeof buffer === 'string') {
-          // TODO
-          StatusBar.setText(
-            vimState,
-            ':bd[elete][!] {bufname} is not yet implemented (PRs are welcome!)',
-            true,
-          );
-          continue;
-        }
-
-        try {
-          await vscode.commands.executeCommand(`workbench.action.openEditorAtIndex${buffer}`);
-        } catch (e) {
-          throw error.VimError.fromCode(error.ErrorCode.NoBuffersDeleted);
-        }
-
-        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    // Find every tab before closing any, since closing one shifts the positions of those after it
+    const tabs = vscode.window.tabGroups.activeTabGroup.tabs;
+    const buffers =
+      this.arguments.buffers.length > 0
+        ? this.arguments.buffers
+        : [tabs.findIndex((t) => t.isActive) + 1];
+    const tabsToClose = new Set<vscode.Tab>();
+    for (const buffer of buffers) {
+      if (typeof buffer === 'string') {
+        tabsToClose.add(findTabInActiveTabGroup(buffer)[1]);
+        continue;
+      }
+      if (buffer < 1) {
+        throw VimError.PositiveCountRequired();
+      }
+      if (buffer <= tabs.length) {
+        tabsToClose.add(tabs[buffer - 1]);
       }
     }
+
+    let deletedBuffers = 0;
+
+    for (const tab of tabsToClose) {
+      const index = vscode.window.tabGroups.activeTabGroup.tabs.indexOf(tab);
+      if (index === -1) {
+        continue;
+      }
+
+      if (!tab.isActive) {
+        try {
+          await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', index);
+        } catch (e) {
+          continue;
+        }
+      }
+
+      if (this.arguments.bang) {
+        await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+      } else {
+        await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+      }
+      ++deletedBuffers;
+    }
+
+    if (deletedBuffers === 0) {
+      throw VimError.NoBuffersDeleted();
+    }
   }
+
+  // TODO: executeWithRange
 }
