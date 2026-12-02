@@ -1,5 +1,6 @@
 .github/**
 .husky/**
+.workbuddy/**
 pnpm-lock.yaml
 pnpm-workspace.yaml
 .vscode/**
