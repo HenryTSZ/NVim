@@ -1,31 +1,29 @@
-import { BaseCommand } from '../../base';
-import { Mode } from '../../../mode/mode';
-import { Position } from 'vscode';
-import { VimState } from '../../../state/vimState';
-import { VimError } from '../../../error';
-import { RegisterAction } from '../../base';
-import { StatusBar } from '../../../statusBar';
 import { configuration } from '../../../configuration/configuration';
-import { createSearchMatches } from './flashMatch';
+import { VimError } from '../../../error';
+import { Mode } from '../../../mode/mode';
+import { VimState } from '../../../state/vimState';
+import { StatusBar } from '../../../statusBar';
+import { BaseCommand, RegisterAction } from '../../base';
+import { createFlash } from './flash';
 import {
-  findMarkerByLabel,
+  cacheMarker,
   createMarkerLabels,
   createMarkers,
-  getNextMatchMarker,
-  Marker,
-  cacheMarker,
+  findMarkerByLabel,
   getCacheMarker,
-  updateMarkersRangeToForward,
+  getMatchedMarkers,
+  getNextMatchMarker,
+  getPreMarkers,
+  hideNoMatchedMarkers,
+  Marker,
   showMarkers,
   updateMarkerLabel,
-  getMatchedMarkers,
   updateMarkersRangeToBackward,
-  hideNoMatchedMarkers,
-  getPreMarkers,
+  updateMarkersRangeToForward,
   updateNextMatchMarker,
   updateViewMarkers,
 } from './flashMarker';
-import { createFlash } from './flash';
+import { createSearchMatches } from './flashMatch';
 
 @RegisterAction
 class FlashCommand extends BaseCommand {
@@ -41,7 +39,7 @@ class FlashCommand extends BaseCommand {
     );
   }
 
-  public override async exec(position: Position, vimState: VimState): Promise<void> {
+  public override async exec(vimState: VimState): Promise<void> {
     if (!configuration.flash.enable) return;
 
     vimState.flash = createFlash(vimState);
@@ -55,7 +53,7 @@ class FlashSearchInProgressCommand extends BaseCommand {
   keys = ['<character>'];
   override isJump = true;
 
-  public override async exec(position: Position, vimState: VimState): Promise<void> {
+  public override async exec(vimState: VimState): Promise<void> {
     const chat = this.keysPressed[0];
 
     if (this.isTriggerLastSearch(chat, vimState)) {
@@ -185,7 +183,7 @@ class CommandEscFlashSearchInProgressMode extends BaseCommand {
   modes = [Mode.FlashSearchInProgressMode];
   keys = [['<Esc>'], ['<C-c>'], ['<C-[>']];
 
-  public override async exec(position: Position, vimState: VimState): Promise<void> {
+  public override async exec(vimState: VimState): Promise<void> {
     await exitFlashMode(vimState);
   }
 }

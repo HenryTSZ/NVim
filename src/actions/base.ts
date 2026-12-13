@@ -1,4 +1,3 @@
-import { Position } from 'vscode';
 import { Cursor } from '../common/motion/cursor';
 import { isLiteralMode, unmapLiteral } from '../configuration/langmap';
 import { Notation } from '../configuration/notation';
@@ -65,7 +64,8 @@ export abstract class BaseAction implements IBaseAction {
 
     return (
       this.modes.includes(vimState.currentMode) &&
-      BaseAction.CompareKeypressSequence(this.keys, keysPressed)
+      BaseAction.CompareKeypressSequence(this.keys, keysPressed) &&
+      this.isEnabled(vimState, keysPressed)
     );
   }
 
@@ -90,6 +90,15 @@ export abstract class BaseAction implements IBaseAction {
       return false;
     }
 
+    return this.isEnabled(vimState, keysPressed);
+  }
+
+  /**
+   * Conditions beyond mode and keys that must hold for this action to apply, such as a setting
+   * that turns it on. `doesActionApply` and `couldActionApply` both check this once the mode and
+   * keys match, so `keysPressed` may be only a prefix of this action's keys.
+   */
+  protected isEnabled(vimState: VimState, keysPressed: readonly string[]): boolean {
     return true;
   }
 
@@ -176,20 +185,20 @@ export abstract class BaseCommand extends BaseAction {
   /**
    * Run the command a single time.
    */
-  public async exec(position: Position, vimState: VimState): Promise<void> {
+  public async exec(vimState: VimState): Promise<void> {
     throw new Error('Not implemented!');
   }
 
   /**
    * Run the command the number of times VimState wants us to.
    */
-  public async execCount(position: Position, vimState: VimState): Promise<void> {
+  public async execCount(vimState: VimState): Promise<void> {
     const timesToRepeat = this.runsOnceForEachCountPrefix ? vimState.recordedState.count || 1 : 1;
 
     if (!this.runsOnceForEveryCursor()) {
       vimState.recordedState.transformer.cursorIndex = 0;
       for (let i = 0; i < timesToRepeat; i++) {
-        await this.exec(position, vimState);
+        await this.exec(vimState);
       }
 
       return;
@@ -212,13 +221,13 @@ export abstract class BaseCommand extends BaseAction {
       vimState.cursorStartPosition = start;
 
       for (let j = 0; j < timesToRepeat; j++) {
-        await this.exec(stop, vimState);
+        await this.exec(vimState);
       }
 
       resultingCursors.push(new Cursor(vimState.cursorStartPosition, vimState.cursorStopPosition));
     }
 
-    vimState.cursors = resultingCursors;
+    vimState.cursors.set(resultingCursors);
   }
 }
 

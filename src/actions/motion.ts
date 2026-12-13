@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 
 import { Position } from 'vscode';
+import { Cursor, ReadonlyCursor } from '../common/motion/cursor';
 import { sorted } from '../common/motion/position';
 import { Notation } from '../configuration/notation';
 import { VimError } from '../error';
@@ -49,11 +50,16 @@ function adjustForDesiredColumn(args: {
 export abstract class ExpandingSelection extends BaseMovement {
   protected override selectionType = SelectionType.Expanding;
 
-  protected override adjustPosition(position: Position, result: IMovement, lastIteration: boolean) {
+  protected override adjustCursor(
+    cursor: ReadonlyCursor,
+    result: IMovement,
+    lastIteration: boolean,
+  ) {
     if (!lastIteration) {
-      position = result.stop;
+      // The next iteration expands the selection this one made.
+      cursor = new Cursor(result.start, result.stop);
     }
-    return position;
+    return cursor;
   }
 }
 
@@ -63,12 +69,12 @@ abstract class MoveByScreenLine extends BaseMovement {
   by?: CursorMoveByUnit;
   value: number = 1;
 
-  public override async execAction(position: Position, vimState: VimState) {
-    return this.execActionWithCount(position, vimState, 1);
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState) {
+    return this.execActionWithCount(cursor, vimState, 1);
   }
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -114,8 +120,8 @@ abstract class MoveByScreenLine extends BaseMovement {
       // were with the removed flag so that they can be removed.
       // TODO: does this work in VisualBlock (where cursors are not 1 to 1 with selections)?
       return {
-        start: vimState.cursorStartPosition,
-        stop: vimState.cursorStopPosition,
+        start: cursor.start,
+        stop: cursor.stop,
         removed: true,
       };
     }
@@ -131,12 +137,7 @@ abstract class MoveByScreenLine extends BaseMovement {
       // left side of the character.
       // Also when we switch from being before anchor to being after anchor we need to move
       // the anchor/start to the left as well in order to include the character.
-      if (
-        (start.isAfter(stop) &&
-          vimState.cursorStartPosition.isAfter(vimState.cursorStopPosition)) ||
-        (vimState.cursorStartPosition.isAfter(vimState.cursorStopPosition) &&
-          start.isBeforeOrEqual(stop))
-      ) {
+      if (cursor.start.isAfter(cursor.stop)) {
         start = start.getLeft();
       }
 
@@ -145,7 +146,7 @@ abstract class MoveByScreenLine extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<IMovement> {
     const multicursorIndex = this.multicursorIndex ?? 0;
@@ -165,8 +166,8 @@ abstract class MoveByScreenLine extends BaseMovement {
       // two or more selections combined into one. In this case we return these cursors as they
       // were with the removed flag so that they can be removed.
       return {
-        start: vimState.cursorStartPosition,
-        stop: vimState.cursorStopPosition,
+        start: cursor.start,
+        stop: cursor.stop,
         removed: true,
       };
     }
@@ -206,7 +207,7 @@ abstract class MoveByScreenLineMaintainDesiredColumn extends MoveByScreenLine {
   override preservesDesiredColumn = true;
 
   public override async execAction(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const prevDesiredColumn = vimState.desiredColumn;
@@ -277,15 +278,16 @@ class MoveDownFoldFix extends MoveByScreenLineMaintainDesiredColumn {
   override by: CursorMoveByUnit = 'line';
   override value = 1;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<Position> {
+    const position = cursor.stop;
     if (position.line >= vimState.document.lineCount - 1) {
       return position;
     }
-    let t: Position | IMovement = position;
+    let t: Position | IMovement;
     let prev: Position = position;
     const moveDownByScreenLine = new MoveDownByScreenLine(this.multicursorIndex ?? 0);
     while (true) {
-      t = await moveDownByScreenLine.execAction(t, vimState);
+      t = await moveDownByScreenLine.execAction(cursor.withNewStop(prev), vimState);
       t = t instanceof Position ? t : t.stop;
       const lineChanged = prev.line !== t.line;
       // wrappedLine movement goes to eol character only when at the last line
@@ -309,7 +311,8 @@ export class MoveDown extends BaseMovement {
   keys = [['j'], ['<down>'], ['<C-j>'], ['<C-n>']];
   override preservesDesiredColumn = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<Position> {
+    const position = cursor.stop;
     if (
       vimState.currentMode === Mode.Insert &&
       this.keysPressed[0] === '<down>' &&
@@ -325,7 +328,7 @@ export class MoveDown extends BaseMovement {
     if (configuration.foldfix && vimState.currentMode !== Mode.VisualBlock) {
       const moveDownFoldFix = new MoveDownFoldFix();
       moveDownFoldFix.multicursorIndex = this.multicursorIndex;
-      return moveDownFoldFix.execAction(position, vimState);
+      return moveDownFoldFix.execAction(cursor, vimState);
     }
 
     if (position.line < vimState.document.lineCount - 1) {
@@ -339,7 +342,7 @@ export class MoveDown extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
@@ -352,7 +355,8 @@ export class MoveUp extends BaseMovement {
   keys = [['k'], ['<up>'], ['<C-p>']];
   override preservesDesiredColumn = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<Position> {
+    const position = cursor.stop;
     if (
       vimState.currentMode === Mode.Insert &&
       this.keysPressed[0] === '<up>' &&
@@ -368,7 +372,7 @@ export class MoveUp extends BaseMovement {
     if (configuration.foldfix && vimState.currentMode !== Mode.VisualBlock) {
       const moveUpFoldFix = new MoveUpFoldFix();
       moveUpFoldFix.multicursorIndex = this.multicursorIndex;
-      return moveUpFoldFix.execAction(position, vimState);
+      return moveUpFoldFix.execAction(cursor, vimState);
     }
 
     if (position.line > 0) {
@@ -382,7 +386,7 @@ export class MoveUp extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
@@ -397,7 +401,8 @@ class MoveUpFoldFix extends MoveByScreenLineMaintainDesiredColumn {
   override by: CursorMoveByUnit = 'line';
   override value = 1;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<Position> {
+    const position = cursor.stop;
     if (position.line === 0) {
       return position;
     }
@@ -405,7 +410,7 @@ class MoveUpFoldFix extends MoveByScreenLineMaintainDesiredColumn {
     let prev: Position = position;
     const moveUpByScreenLine = new MoveUpByScreenLine(this.multicursorIndex ?? 0);
     while (true) {
-      t = await moveUpByScreenLine.execAction(position, vimState);
+      t = await moveUpByScreenLine.execAction(cursor.withNewStop(prev), vimState);
       t = t instanceof Position ? t : t.stop;
       const lineChanged = prev.line !== t.line;
       const colChanged = prev.character !== t.character;
@@ -428,9 +433,10 @@ class CommandNextSearchMatch extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     const searchState = globalState.searchState;
 
     if (!searchState || searchState.searchString === '') {
@@ -442,7 +448,7 @@ class CommandNextSearchMatch extends BaseMovement {
 
     if (searchState.getMatchRanges(vimState).length === 0) {
       StatusBar.displayError(vimState, VimError.PatternNotFound(searchState.searchString));
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     // we have to handle a special case here: searching for $ or \n,
@@ -462,7 +468,7 @@ class CommandNextSearchMatch extends BaseMovement {
           ? VimError.SearchHitBottom(searchState.searchString)
           : VimError.SearchHitTop(searchState.searchString),
       );
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     reportSearch(nextMatch.index, searchState.getMatchRanges(vimState).length, vimState);
@@ -477,9 +483,10 @@ class CommandPreviousSearchMatch extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     const searchState = globalState.searchState;
 
     if (!searchState || searchState.searchString === '') {
@@ -491,7 +498,7 @@ class CommandPreviousSearchMatch extends BaseMovement {
 
     if (searchState.getMatchRanges(vimState).length === 0) {
       StatusBar.displayError(vimState, VimError.PatternNotFound(searchState.searchString));
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     const searchForward = searchState.direction === SearchDirection.Forward;
@@ -514,7 +521,7 @@ class CommandPreviousSearchMatch extends BaseMovement {
           ? VimError.SearchHitTop(searchState.searchString)
           : VimError.SearchHitBottom(searchState.searchString),
       );
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     reportSearch(prevMatch.index, searchState.getMatchRanges(vimState).length, vimState);
@@ -530,7 +537,7 @@ export abstract class BaseMarkMovement extends BaseMovement {
   protected abstract getNewPosition(document: vscode.TextDocument, position: Position): Position;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const markName = this.keysPressed[1];
@@ -561,7 +568,7 @@ export abstract class BaseMarkMovement extends BaseMovement {
         selection: new vscode.Range(newPosition, newPosition),
       };
       await vscode.window.showTextDocument(mark.document, options);
-      return failedMovement(vimState); // Don't move cursor in current document
+      return failedMovement(cursor); // Don't move cursor in current document
     }
 
     // Navigate to mark in the current document
@@ -606,7 +613,10 @@ class NextMark extends BaseMovement {
   keys = [']', '`'];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     const positions = vimState.historyTracker
       .getLocalMarks()
       .filter((mark) => mark.position.isAfter(position))
@@ -621,7 +631,10 @@ class PrevMark extends BaseMovement {
   keys = ['[', '`'];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     const positions = vimState.historyTracker
       .getLocalMarks()
       .filter((mark) => mark.position.isBefore(position))
@@ -636,7 +649,10 @@ class NextMarkLinewise extends BaseMovement {
   keys = [']', "'"];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
     const lines = vimState.historyTracker
       .getLocalMarks()
@@ -652,7 +668,10 @@ class PrevMarkLinewise extends BaseMovement {
   keys = ['[', "'"];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
     const lines = vimState.historyTracker
       .getLocalMarks()
@@ -673,7 +692,10 @@ export async function ensureEditorIsActive(document: vscode.TextDocument) {
 export class MoveLeft extends BaseMovement {
   keys = [['h'], ['<left>'], ['<BS>'], ['<C-BS>'], ['<S-BS>']];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     // TODO: Consider replacing with getSurrogateAwareLeft()
     const getLeftWhile = (p: Position): Position => {
       const line = vimState.document.lineAt(p.line).text;
@@ -711,7 +733,10 @@ export class MoveLeft extends BaseMovement {
 export class MoveRight extends BaseMovement {
   keys = [['l'], ['<right>'], [' ']];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     // TODO: Consider replacing with getSurrogateAwareRight()
     const getRightWhile = (p: Position): Position => {
       const line = vimState.document.lineAt(p.line).text;
@@ -741,7 +766,7 @@ class MoveDownNonBlank extends BaseMovement {
   keys = [['+'], ['\n'], ['<C-m>']];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -758,7 +783,7 @@ class MoveUpNonBlank extends BaseMovement {
   keys = ['-'];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -775,7 +800,7 @@ class MoveDownUnderscore extends BaseMovement {
   keys = ['_'];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -792,7 +817,7 @@ class MoveToColumn extends BaseMovement {
   keys = ['|'];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -841,7 +866,7 @@ class MoveFindForward extends BaseMovement {
   }
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -849,7 +874,7 @@ class MoveFindForward extends BaseMovement {
       const pos = await new SneakForward(
         this.keysPressed.concat('\n'),
         this.isRepeat,
-      ).execActionWithCount(position, vimState, count);
+      ).execActionWithCount(cursor, vimState, count);
       if (vimState.recordedState.operator && !isIMovement(pos)) {
         return pos.getRight();
       }
@@ -859,13 +884,13 @@ class MoveFindForward extends BaseMovement {
 
     count ||= 1;
     const toFind = Notation.ToControlCharacter(this.keysPressed[1]);
-    let result = findHelper(vimState, position, toFind, count, 'forward');
+    let result = findHelper(vimState, cursor.stop, toFind, count, 'forward');
 
     vimState.lastSemicolonRepeatableMovement = new MoveFindForward(this.keysPressed, true);
     vimState.lastCommaRepeatableMovement = new MoveFindBackward(this.keysPressed, true);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     if (vimState.recordedState.operator) {
@@ -881,13 +906,13 @@ class MoveFindBackward extends BaseMovement {
   keys = ['F', '<character>'];
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
     if (configuration.sneakReplacesF) {
       return new SneakBackward(this.keysPressed.concat('\n'), this.isRepeat).execActionWithCount(
-        position,
+        cursor,
         vimState,
         count,
       );
@@ -895,13 +920,13 @@ class MoveFindBackward extends BaseMovement {
 
     count ||= 1;
     const toFind = Notation.ToControlCharacter(this.keysPressed[1]);
-    const result = findHelper(vimState, position, toFind, count, 'backward');
+    const result = findHelper(vimState, cursor.stop, toFind, count, 'backward');
 
     vimState.lastSemicolonRepeatableMovement = new MoveFindBackward(this.keysPressed, true);
     vimState.lastCommaRepeatableMovement = new MoveFindForward(this.keysPressed, true);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     return result;
@@ -924,10 +949,11 @@ class MoveTilForward extends BaseMovement {
   keys = ['t', '<character>'];
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     count ||= 1;
     const toFind = Notation.ToControlCharacter(this.keysPressed[1]);
     let result = tilHelper(vimState, position, toFind, count, 'forward');
@@ -941,7 +967,7 @@ class MoveTilForward extends BaseMovement {
     vimState.lastCommaRepeatableMovement = new MoveTilBackward(this.keysPressed, true);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     if (vimState.recordedState.operator) {
@@ -957,10 +983,11 @@ class MoveTilBackward extends BaseMovement {
   keys = ['T', '<character>'];
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     count ||= 1;
     const toFind = Notation.ToControlCharacter(this.keysPressed[1]);
     let result = tilHelper(vimState, position, toFind, count, 'backward');
@@ -974,7 +1001,7 @@ class MoveTilBackward extends BaseMovement {
     vimState.lastCommaRepeatableMovement = new MoveTilForward(this.keysPressed, true);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     return result;
@@ -986,15 +1013,15 @@ class MoveRepeat extends BaseMovement {
   keys = [';'];
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
     const movement = vimState.lastSemicolonRepeatableMovement;
     if (movement) {
-      return movement.execActionWithCount(position, vimState, count);
+      return movement.execActionWithCount(cursor, vimState, count);
     }
-    return position;
+    return cursor.stop;
   }
 }
 
@@ -1003,14 +1030,14 @@ class MoveRepeatReversed extends BaseMovement {
   keys = [','];
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
     const semiColonMovement = vimState.lastSemicolonRepeatableMovement;
     const commaMovement = vimState.lastCommaRepeatableMovement;
     if (commaMovement) {
-      const result = commaMovement.execActionWithCount(position, vimState, count);
+      const result = commaMovement.execActionWithCount(cursor, vimState, count);
 
       // Make sure these don't change. Otherwise, comma's direction flips back
       // and forth when done repeatedly. This is a bit hacky, so feel free to refactor.
@@ -1019,7 +1046,7 @@ class MoveRepeatReversed extends BaseMovement {
 
       return result;
     }
-    return position;
+    return cursor.stop;
   }
 }
 
@@ -1028,7 +1055,7 @@ export class MoveLineEnd extends BaseMovement {
   keys = [['$'], ['<End>'], ['<D-right>']];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1040,16 +1067,15 @@ export class MoveLineEnd extends BaseMovement {
 class MoveLineBegin extends BaseMovement {
   keys = [['0'], ['<Home>'], ['<D-left>']];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.getLineBegin();
   }
 
-  public override doesActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    return super.doesActionApply(vimState, keysPressed) && vimState.recordedState.count === 0;
-  }
-
-  public override couldActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    return super.couldActionApply(vimState, keysPressed) && vimState.recordedState.count === 0;
+  protected override isEnabled(vimState: VimState): boolean {
+    return vimState.recordedState.count === 0;
   }
 }
 
@@ -1077,12 +1103,12 @@ class MoveScreenLineEndNonBlank extends MoveByScreenLine {
   movementType: CursorMovePosition = 'wrappedLineLastNonWhitespaceCharacter';
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
     count ||= 1;
-    const pos = await super.execActionWithCount(position, vimState, count);
+    const pos = await super.execActionWithCount(cursor, vimState, count);
 
     // If in visual, return a selection
     if (pos instanceof Position) {
@@ -1162,7 +1188,7 @@ class MoveUpByScreenLineVisualBlock extends BaseMovement {
   override preservesDesiredColumn = true;
 
   public override async execAction(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     if (position.line > 0) {
@@ -1176,7 +1202,7 @@ class MoveUpByScreenLineVisualBlock extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
@@ -1194,7 +1220,7 @@ class MoveDownByScreenLineVisualBlock extends BaseMovement {
   override preservesDesiredColumn = true;
 
   public override async execAction(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     if (position.line < vimState.document.lineCount - 1) {
@@ -1208,7 +1234,7 @@ class MoveDownByScreenLineVisualBlock extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
@@ -1224,11 +1250,9 @@ class MoveScreenToRight extends MoveByScreenLine {
   override by: CursorMoveByUnit = 'character';
   override value = 1;
 
-  public override doesActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    // Don't run if there's an operator because the Sneak plugin uses <operator>z
-    return (
-      super.doesActionApply(vimState, keysPressed) && vimState.recordedState.operator === undefined
-    );
+  // Don't run if there's an operator because the Sneak plugin uses <operator>z
+  protected override isEnabled(vimState: VimState): boolean {
+    return vimState.recordedState.operator === undefined;
   }
 }
 
@@ -1240,11 +1264,9 @@ class MoveScreenToLeft extends MoveByScreenLine {
   override by: CursorMoveByUnit = 'character';
   override value = 1;
 
-  public override doesActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    // Don't run if there's an operator because the Sneak plugin uses <operator>z
-    return (
-      super.doesActionApply(vimState, keysPressed) && vimState.recordedState.operator === undefined
-    );
+  // Don't run if there's an operator because the Sneak plugin uses <operator>z
+  protected override isEnabled(vimState: VimState): boolean {
+    return vimState.recordedState.operator === undefined;
   }
 }
 
@@ -1256,11 +1278,9 @@ class MoveScreenToRightHalf extends MoveByScreenLine {
   override by: CursorMoveByUnit = 'halfLine';
   override value = 1;
 
-  public override doesActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    // Don't run if there's an operator because the Sneak plugin uses <operator>z
-    return (
-      super.doesActionApply(vimState, keysPressed) && vimState.recordedState.operator === undefined
-    );
+  // Don't run if there's an operator because the Sneak plugin uses <operator>z
+  protected override isEnabled(vimState: VimState): boolean {
+    return vimState.recordedState.operator === undefined;
   }
 }
 
@@ -1273,11 +1293,9 @@ class MoveScreenToLeftHalf extends MoveByScreenLine {
   override value = 1;
   override isJump = true;
 
-  public override doesActionApply(vimState: VimState, keysPressed: string[]): boolean {
-    // Don't run if there's an operator because the Sneak plugin uses <operator>z
-    return (
-      super.doesActionApply(vimState, keysPressed) && vimState.recordedState.operator === undefined
-    );
+  // Don't run if there's an operator because the Sneak plugin uses <operator>z
+  protected override isEnabled(vimState: VimState): boolean {
+    return vimState.recordedState.operator === undefined;
   }
 }
 
@@ -1287,7 +1305,7 @@ class MoveToLineFromViewPortTop extends BaseMovement {
   override isJump = true;
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1296,8 +1314,8 @@ class MoveToLineFromViewPortTop extends BaseMovement {
     const topLine = vimState.editor.visibleRanges[0].start.line ?? 0;
     if (topLine === 0) {
       return {
-        start: vimState.cursorStartPosition,
-        stop: position.with({ line: topLine }).obeyStartOfLine(vimState.document),
+        start: cursor.start,
+        stop: cursor.stop.with({ line: topLine }).obeyStartOfLine(vimState.document),
       };
     }
 
@@ -1307,8 +1325,8 @@ class MoveToLineFromViewPortTop extends BaseMovement {
     const line = topLine + scrolloff;
 
     return {
-      start: vimState.cursorStartPosition,
-      stop: position.with({ line }).obeyStartOfLine(vimState.document),
+      start: cursor.start,
+      stop: cursor.stop.with({ line }).obeyStartOfLine(vimState.document),
     };
   }
 }
@@ -1319,7 +1337,7 @@ class MoveToLineFromViewPortBottom extends BaseMovement {
   override isJump = true;
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1330,8 +1348,8 @@ class MoveToLineFromViewPortBottom extends BaseMovement {
     if (bottomLine === numLines - 1) {
       // NOTE: editor will scroll to accommodate editor.cursorSurroundingLines in this scenario
       return {
-        start: vimState.cursorStartPosition,
-        stop: position.with({ line: bottomLine }).obeyStartOfLine(vimState.document),
+        start: cursor.start,
+        stop: cursor.stop.with({ line: bottomLine }).obeyStartOfLine(vimState.document),
       };
     }
 
@@ -1341,8 +1359,8 @@ class MoveToLineFromViewPortBottom extends BaseMovement {
     const line = bottomLine - scrolloff;
 
     return {
-      start: vimState.cursorStartPosition,
-      stop: position.with({ line }).obeyStartOfLine(vimState.document),
+      start: cursor.start,
+      stop: cursor.stop.with({ line }).obeyStartOfLine(vimState.document),
     };
   }
 }
@@ -1359,7 +1377,10 @@ class MoveToMiddleLineInViewPort extends MoveByScreenLine {
 class MoveNonBlank extends BaseMovement {
   keys = ['^'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return TextEditor.getFirstNonWhitespaceCharOnLine(vimState.document, position.line);
   }
 }
@@ -1370,7 +1391,7 @@ class MoveNonBlankFirst extends BaseMovement {
   override isJump = true;
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1379,8 +1400,8 @@ class MoveNonBlankFirst extends BaseMovement {
     const line = clamp(count, 1, vimState.document.lineCount) - 1;
 
     return {
-      start: vimState.cursorStartPosition,
-      stop: position.with({ line }).obeyStartOfLine(vimState.document),
+      start: cursor.start,
+      stop: cursor.stop.with({ line }).obeyStartOfLine(vimState.document),
     };
   }
 }
@@ -1391,7 +1412,7 @@ class MoveNonBlankLast extends BaseMovement {
   override isJump = true;
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1399,18 +1420,18 @@ class MoveNonBlankLast extends BaseMovement {
 
     let stop: Position;
     if (count === 0) {
-      stop = new Position(vimState.document.lineCount - 1, position.character).obeyStartOfLine(
+      stop = new Position(vimState.document.lineCount - 1, cursor.stop.character).obeyStartOfLine(
         vimState.document,
       );
     } else {
       stop = new Position(
         Math.min(count, vimState.document.lineCount) - 1,
-        position.character,
+        cursor.stop.character,
       ).obeyStartOfLine(vimState.document);
     }
 
     return {
-      start: vimState.cursorStartPosition,
+      start: cursor.start,
       stop,
     };
   }
@@ -1421,7 +1442,7 @@ class EndOfSpecificLine extends BaseMovement {
   keys = ['<C-End>'];
 
   public override async execActionWithCount(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position> {
@@ -1438,7 +1459,7 @@ export class MoveWordBegin extends BaseMovement {
   keys = ['w'];
 
   public override async execAction(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
     firstIteration: boolean,
     lastIteration: boolean,
@@ -1474,12 +1495,13 @@ export class MoveWordBegin extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     firstIteration: boolean,
     lastIteration: boolean,
   ): Promise<Position> {
-    const result = await this.execAction(position, vimState, firstIteration, lastIteration);
+    const position = cursor.stop;
+    const result = await this.execAction(cursor, vimState, firstIteration, lastIteration);
 
     /*
     From the Vim documentation:
@@ -1509,7 +1531,10 @@ export class MoveWordBegin extends BaseMovement {
 export class MoveFullWordBegin extends BaseMovement {
   keys = [['W'], ['<C-right>']];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     if (
       !configuration.changeWordIncludesWhitespace &&
       vimState.recordedState.operator instanceof ChangeOperator
@@ -1530,12 +1555,15 @@ export class MoveFullWordBegin extends BaseMovement {
 class MoveWordEnd extends BaseMovement {
   keys = ['e'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.nextWordEnd(vimState.document);
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     const end = position.nextWordEnd(vimState.document);
@@ -1548,12 +1576,15 @@ class MoveWordEnd extends BaseMovement {
 class MoveFullWordEnd extends BaseMovement {
   keys = ['E'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.nextWordEnd(vimState.document, { wordType: WordType.Big });
   }
 
   public override async execActionForOperator(
-    position: Position,
+    { stop: position }: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position> {
     return position.nextWordEnd(vimState.document, { wordType: WordType.Big }).getRight();
@@ -1564,7 +1595,10 @@ class MoveFullWordEnd extends BaseMovement {
 class MoveLastWordEnd extends BaseMovement {
   keys = ['g', 'e'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.prevWordEnd(vimState.document);
   }
 }
@@ -1573,7 +1607,10 @@ class MoveLastWordEnd extends BaseMovement {
 class MoveLastFullWordEnd extends BaseMovement {
   keys = ['g', 'E'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.prevWordEnd(vimState.document, { wordType: WordType.Big });
   }
 }
@@ -1582,7 +1619,10 @@ class MoveLastFullWordEnd extends BaseMovement {
 class MoveBeginningWord extends BaseMovement {
   keys = [['b'], ['<C-left>']];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.prevWordStart(vimState.document);
   }
 }
@@ -1591,7 +1631,10 @@ class MoveBeginningWord extends BaseMovement {
 class MoveBeginningFullWord extends BaseMovement {
   keys = ['B'];
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.prevWordStart(vimState.document, { wordType: WordType.Big });
   }
 }
@@ -1601,7 +1644,10 @@ class MovePreviousSentenceBegin extends BaseMovement {
   keys = ['('];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.getSentenceBegin({ forward: false });
   }
 }
@@ -1611,7 +1657,11 @@ class GoToOffset extends BaseMovement {
   keys = ['g', 'o'];
   override isJump = true;
 
-  public override async execActionWithCount(position: Position, vimState: VimState, count: number) {
+  public override async execActionWithCount(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+    count: number,
+  ) {
     vimState.currentRegisterMode = RegisterMode.LineWise;
     return vimState.document.positionAt((count || 1) - 1);
   }
@@ -1622,7 +1672,10 @@ class MoveNextSentenceBegin extends BaseMovement {
   keys = [')'];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return position.getSentenceBegin({ forward: true });
   }
 }
@@ -1634,7 +1687,10 @@ class MoveParagraphEnd extends BaseMovement {
   iteration = 0;
   isFirstLineWise = false;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     const hasOperator = vimState.recordedState.operator;
     const paragraphEnd = getCurrentParagraphEnd(position);
 
@@ -1686,7 +1742,10 @@ class MoveParagraphBegin extends BaseMovement {
   keys = ['{'];
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<Position> {
+  public override async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<Position> {
     return getCurrentParagraphBeginning(position);
   }
 }
@@ -1697,24 +1756,18 @@ abstract class MoveSectionBoundary extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const document = vimState.document;
 
     switch (document.languageId) {
       case 'python':
-        return PythonDocument.moveClassBoundary(
-          document,
-          position,
-          vimState,
-          this.forward,
-          this.begin,
-        );
+        return PythonDocument.moveClassBoundary(document, cursor, this.forward, this.begin);
     }
 
     const boundary = this.begin ? '{' : '}';
-    let line = position.line;
+    let line = cursor.stop.line;
 
     if (
       (this.forward && line === vimState.document.lineCount - 1) ||
@@ -1779,13 +1832,13 @@ class MoveToMatchingBracket extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
-    position = position.getLeftIfEOL();
+    const position = cursor.stop.getLeftIfEOL();
 
     const lineText = vimState.document.lineAt(position).text;
-    const failure = failedMovement(vimState);
+    const failure = failedMovement(cursor);
 
     for (let col = position.character; col < lineText.length; col++) {
       const currentChar = lineText[col];
@@ -1811,10 +1864,10 @@ class MoveToMatchingBracket extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
-    const result = await this.execAction(position, vimState);
+    const result = await this.execAction(cursor, vimState);
 
     if (isIMovement(result)) {
       if (result.failed) {
@@ -1824,10 +1877,10 @@ class MoveToMatchingBracket extends BaseMovement {
       }
     }
 
-    if (position.isAfter(result)) {
+    if (cursor.stop.isAfter(result)) {
       return {
         start: result,
-        stop: position.getRight(),
+        stop: cursor.stop.getRight(),
       };
     } else {
       return result.getRight();
@@ -1835,7 +1888,7 @@ class MoveToMatchingBracket extends BaseMovement {
   }
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<Position | IMovement> {
@@ -1844,23 +1897,23 @@ class MoveToMatchingBracket extends BaseMovement {
     if (Object.getPrototypeOf(this) === MoveToMatchingBracket.prototype) {
       if (count === 0) {
         if (vimState.recordedState.operator) {
-          return this.execActionForOperator(position, vimState);
+          return this.execActionForOperator(cursor, vimState);
         } else {
-          return this.execAction(position, vimState);
+          return this.execAction(cursor, vimState);
         }
       }
 
       // Check to make sure this is a valid percentage
       if (count < 0 || count > 100) {
-        return failedMovement(vimState);
+        return failedMovement(cursor);
       }
 
       // See `:help N%`
       const targetLine = Math.trunc((count * vimState.document.lineCount + 99) / 100) - 1;
 
-      return position.with({ line: targetLine }).obeyStartOfLine(vimState.document);
+      return cursor.stop.with({ line: targetLine }).obeyStartOfLine(vimState.document);
     } else {
-      return super.execActionWithCount(position, vimState, count);
+      return super.execActionWithCount(cursor, vimState, count);
     }
   }
 }
@@ -1874,16 +1927,18 @@ export abstract class MoveInsideCharacter extends ExpandingSelection {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     firstIteration: boolean,
     lastIteration: boolean,
   ): Promise<IMovement> {
     const closingChar = PairMatcher.pairings[this.charToMatch].match;
-    const [selStart, selEnd] = sorted(vimState.cursorStartPosition, position);
+    const [selStart, selEnd] = sorted(cursor.start, cursor.stop);
+    // With nothing selected, the cursor may already be on the opening or closing character.
+    const allowCurrentPosition = selStart.isEqual(selEnd);
 
     // First, search backwards for the opening character of the sequence
-    let openPos = PairMatcher.nextPairedChar(selStart, closingChar, vimState, true);
+    let openPos = PairMatcher.nextPairedChar(selStart, closingChar, vimState, allowCurrentPosition);
     if (openPos === undefined) {
       // If opening character not found, search forwards
       let lineNum = selStart.line;
@@ -1899,13 +1954,18 @@ export abstract class MoveInsideCharacter extends ExpandingSelection {
         }
         ++lineNum;
       }
-      if (openPos === undefined) return failedMovement(vimState);
+      if (openPos === undefined) return failedMovement(cursor);
     }
 
     // Next, search forwards for the closing character which matches
-    let closePos = PairMatcher.nextPairedChar(openPos, this.charToMatch, vimState, true);
+    let closePos = PairMatcher.nextPairedChar(
+      openPos,
+      this.charToMatch,
+      vimState,
+      allowCurrentPosition,
+    );
     if (closePos === undefined) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     if (
@@ -1961,8 +2021,6 @@ export abstract class MoveInsideCharacter extends ExpandingSelection {
       }
     }
 
-    // TODO: setting the cursor manually like this shouldn't be necessary (probably a Cursor, not Position, should be passed to `exec`)
-    vimState.cursorStartPosition = openPos;
     return {
       start: openPos,
       stop: closePos,
@@ -1997,17 +2055,18 @@ export abstract class MoveCurlyBrace extends MoveInsideCharacter {
   protected charToMatch: string = '{';
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     firstIteration: boolean,
     lastIteration: boolean,
   ): Promise<IMovement> {
+    const position = cursor.stop;
     // curly braces has a special treatment. In case the cursor is before an opening curly brace,
     // and there are no characters before the opening curly brace in the same line, it should jump
     // to the next opening curly brace, even if it already inside a pair of curly braces.
     const text = vimState.document.lineAt(position).text;
     const openCurlyBraceIndexFromCursor = text.substring(position.character).indexOf('{');
-    const startSameAsEnd = vimState.cursorStartPosition.isEqual(position);
+    const startSameAsEnd = cursor.start.isEqual(position);
     if (
       openCurlyBraceIndexFromCursor !== -1 &&
       text.substring(0, position.character + openCurlyBraceIndexFromCursor).trim().length === 0 &&
@@ -2017,8 +2076,12 @@ export abstract class MoveCurlyBrace extends MoveInsideCharacter {
         position.line,
         position.character + openCurlyBraceIndexFromCursor,
       );
-      vimState.cursorStartPosition = vimState.cursorStopPosition = curlyPos;
-      const movement = await super.execAction(curlyPos, vimState, firstIteration, lastIteration);
+      const movement = await super.execAction(
+        Cursor.atPosition(curlyPos),
+        vimState,
+        firstIteration,
+        lastIteration,
+      );
       if (movement.failed) {
         return movement;
       }
@@ -2033,11 +2096,9 @@ export abstract class MoveCurlyBrace extends MoveInsideCharacter {
         }
       }
 
-      vimState.cursorStartPosition = start;
-      vimState.cursorStopPosition = stop;
       return movement;
     } else {
-      return super.execAction(position, vimState, firstIteration, lastIteration);
+      return super.execAction(cursor, vimState, firstIteration, lastIteration);
     }
   }
 }
@@ -2117,15 +2178,16 @@ export abstract class MoveQuoteMatch extends BaseMovement {
   }
 
   public override async execActionWithCount(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     count: number,
   ): Promise<IMovement> {
     // TODO: this is super janky
-    return (await super.execActionWithCount(position, vimState, 1)) as IMovement;
+    return (await super.execActionWithCount(cursor, vimState, 1)) as IMovement;
   }
 
-  public override async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     if (
       !this.includeQuotes &&
       (vimState.recordedState.count > 1 || vimState.recordedState.operatorCount > 1)
@@ -2144,7 +2206,7 @@ export abstract class MoveQuoteMatch extends BaseMovement {
       const res = quoteMatcher.smartSurroundingQuotes(position, this.which);
 
       if (res === undefined) {
-        return failedMovement(vimState);
+        return failedMovement(cursor);
       }
       let { start, stop, lineText } = res;
 
@@ -2176,7 +2238,6 @@ export abstract class MoveQuoteMatch extends BaseMovement {
         }
       }
 
-      vimState.cursorStartPosition = start;
       return {
         start,
         stop,
@@ -2187,7 +2248,7 @@ export abstract class MoveQuoteMatch extends BaseMovement {
       const quoteIndices = quoteMatcher.surroundingQuotes(position.character);
 
       if (quoteIndices === undefined) {
-        return failedMovement(vimState);
+        return failedMovement(cursor);
       }
 
       let [start, end] = quoteIndices;
@@ -2222,10 +2283,10 @@ export abstract class MoveQuoteMatch extends BaseMovement {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
-    const result = await this.execAction(position, vimState);
+    const result = await this.execAction(cursor, vimState);
     if (isIMovement(result)) {
       if (result.failed) {
         vimState.recordedState.hasRunOperator = false;
@@ -2285,14 +2346,14 @@ class MoveToUnclosedRoundBracketBackward extends MoveToMatchingBracket {
   override keys = ['[', '('];
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const charToMatch = ')';
-    const result = PairMatcher.nextPairedChar(position, charToMatch, vimState, false);
+    const result = PairMatcher.nextPairedChar(cursor.stop, charToMatch, vimState, false);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
     return result;
   }
@@ -2303,14 +2364,14 @@ class MoveToUnclosedRoundBracketForward extends MoveToMatchingBracket {
   override keys = [']', ')'];
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const charToMatch = '(';
-    const result = PairMatcher.nextPairedChar(position, charToMatch, vimState, false);
+    const result = PairMatcher.nextPairedChar(cursor.stop, charToMatch, vimState, false);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     if (
@@ -2330,14 +2391,14 @@ class MoveToUnclosedCurlyBracketBackward extends MoveToMatchingBracket {
   override keys = ['[', '{'];
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const charToMatch = '}';
-    const result = PairMatcher.nextPairedChar(position, charToMatch, vimState, false);
+    const result = PairMatcher.nextPairedChar(cursor.stop, charToMatch, vimState, false);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
     return result;
   }
@@ -2348,14 +2409,14 @@ class MoveToUnclosedCurlyBracketForward extends MoveToMatchingBracket {
   override keys = [']', '}'];
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<Position | IMovement> {
     const charToMatch = '{';
-    const result = PairMatcher.nextPairedChar(position, charToMatch, vimState, false);
+    const result = PairMatcher.nextPairedChar(cursor.stop, charToMatch, vimState, false);
 
     if (!result) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     if (
@@ -2375,19 +2436,17 @@ abstract class MoveTagMatch extends ExpandingSelection {
   protected includeTag = false;
   override isJump = true;
 
-  public override async execAction(position: Position, vimState: VimState): Promise<IMovement> {
-    const editorText = vimState.document.getText();
-    const offset = vimState.document.offsetAt(position);
-    const tagMatcher = new TagMatcher(editorText, offset, vimState);
+  public override async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
+    const tagMatcher = new TagMatcher(vimState.document, cursor);
     const start = tagMatcher.findOpening(this.includeTag);
     const end = tagMatcher.findClosing(this.includeTag);
 
     if (start === undefined || end === undefined) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
-    const startPosition =
-      start >= 0 ? vimState.document.positionAt(start) : vimState.cursorStartPosition;
+    const startPosition = start >= 0 ? vimState.document.positionAt(start) : cursor.start;
     let endPosition = end >= 0 ? vimState.document.positionAt(end) : position;
     if (vimState.currentMode === Mode.Visual || vimState.currentMode === Mode.SurroundInputMode) {
       endPosition = endPosition.getLeftThroughLineBreaks();
@@ -2404,7 +2463,6 @@ abstract class MoveTagMatch extends ExpandingSelection {
     //   }
     //   return failedMovement(vimState);
     // }
-    vimState.cursorStartPosition = startPosition;
     return {
       start: startPosition,
       stop: endPosition,

@@ -1,24 +1,24 @@
-import { Cursor } from '../common/motion/cursor';
-import { Mode } from '../mode/mode';
-import { RegisterMode } from '../register/register';
-import { VimState } from '../state/vimState';
-import { TextEditor } from '../textEditor';
+import { Position, TextDocument } from 'vscode';
 import { RegisterAction } from '../actions/base';
 import { BaseMovement, IMovement, failedMovement } from '../actions/baseMotion';
 import {
+  ExpandingSelection,
+  MoveAroundBacktick,
+  MoveAroundCurlyBrace,
   MoveAroundDoubleQuotes,
   MoveAroundParentheses,
   MoveAroundSingleQuotes,
   MoveAroundSquareBracket,
-  MoveAroundBacktick,
   MoveAroundTag,
-  ExpandingSelection,
-  MoveAroundCurlyBrace,
 } from '../actions/motion';
 import { ChangeOperator } from '../actions/operator';
+import { Cursor, ReadonlyCursor } from '../common/motion/cursor';
 import { configuration } from '../configuration/configuration';
+import { Mode } from '../mode/mode';
+import { RegisterMode } from '../register/register';
+import { VimState } from '../state/vimState';
+import { TextEditor } from '../textEditor';
 import { getCurrentParagraphBeginning, getCurrentParagraphEnd } from './paragraph';
-import { Position, TextDocument } from 'vscode';
 import { WordType } from './word';
 
 export abstract class TextObject extends BaseMovement {
@@ -27,10 +27,10 @@ export abstract class TextObject extends BaseMovement {
   public static readonly attrRegExp = /[\w.:@-]+=(["']).*?\1|[\w.:@-]+=\{.*?\}/;
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<IMovement> {
-    const res = await this.execAction(position, vimState);
+    const res = await this.execAction(cursor, vimState);
     // Since we need to handle leading spaces, we cannot use MoveWordBegin.execActionForOperator
     // In normal mode, the character on the stop position will be the first character after the operator executed
     // and we do left-shifting in operator-pre-execution phase, here we need to right-shift the stop position accordingly.
@@ -39,14 +39,18 @@ export abstract class TextObject extends BaseMovement {
     return res;
   }
 
-  public abstract override execAction(position: Position, vimState: VimState): Promise<IMovement>;
+  public abstract override execAction(
+    cursor: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<IMovement>;
 }
 
 @RegisterAction
 export class SelectWord extends TextObject {
   keys = ['a', 'w'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start: Position;
     let stop: Position;
     const currentChar = TextEditor.getCharAt(vimState.document, position);
@@ -83,13 +87,10 @@ export class SelectWord extends TextObject {
       }
     }
 
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor position is before cursor start position, we are selecting words in reverser order.
         if (/\s/.test(currentChar)) {
           stop = position.prevWordStart(vimState.document, { inclusive: true });
@@ -110,7 +111,8 @@ export class SelectWord extends TextObject {
 export class SelectABigWord extends TextObject {
   keys = ['a', 'W'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start: Position;
     let stop: Position;
 
@@ -152,13 +154,10 @@ export class SelectABigWord extends TextObject {
         stop = position.nextWordStart(vimState.document, { wordType: WordType.Big }).getLeft();
       }
     }
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor postion is before cursor start position, we are selecting words in reverser order.
         if (/\s/.test(currentChar)) {
           stop = position.prevWordStart(vimState.document, { wordType: WordType.Big });
@@ -189,7 +188,7 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
   override modes = [Mode.Visual, Mode.VisualLine];
 
   public override async execAction(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
     firstIteration: boolean,
     lastIteration: boolean,
@@ -207,13 +206,7 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
     // a deep copy of vimState could work here but may be expensive
     let ranges: IMovement[] = [];
     for (const block of blocks) {
-      const cursorPos = new Position(position.line, position.character);
-      const cursorStartPos = new Position(
-        vimState.cursorStartPosition.line,
-        vimState.cursorStartPosition.character,
-      );
-      ranges.push(await block.execAction(cursorPos, vimState, firstIteration, lastIteration));
-      vimState.cursorStartPosition = cursorStartPos;
+      ranges.push(await block.execAction(cursor, vimState, firstIteration, lastIteration));
     }
 
     ranges = ranges.filter((range) => {
@@ -223,10 +216,6 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
     let smallestRange: Cursor | undefined;
 
     for (const iMotion of ranges) {
-      const currentSelectedRange = new Cursor(
-        vimState.cursorStartPosition,
-        vimState.cursorStopPosition,
-      );
       if (iMotion.failed) {
         continue;
       }
@@ -234,10 +223,7 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
       const range = new Cursor(iMotion.start, iMotion.stop);
       let contender: Cursor | undefined;
 
-      if (
-        range.start.isBefore(currentSelectedRange.start) &&
-        range.stop.isAfter(currentSelectedRange.stop)
-      ) {
+      if (range.start.isBefore(cursor.start) && range.stop.isAfter(cursor.stop)) {
         if (!smallestRange) {
           contender = range;
         } else {
@@ -249,10 +235,10 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
 
       if (contender) {
         const areTheyEqual =
-          contender.equals(new Cursor(vimState.cursorStartPosition, vimState.cursorStopPosition)) ||
+          contender.equals(cursor) ||
           (vimState.currentMode === Mode.VisualLine &&
-            contender.start.line === vimState.cursorStartPosition.line &&
-            contender.stop.line === vimState.cursorStopPosition.line);
+            contender.start.line === cursor.start.line &&
+            contender.stop.line === cursor.stop.line);
 
         if (!areTheyEqual) {
           smallestRange = contender;
@@ -261,19 +247,11 @@ export class SelectAnExpandingBlock extends ExpandingSelection {
     }
     if (!smallestRange) {
       return {
-        start: vimState.cursorStartPosition,
-        stop: vimState.cursorStopPosition,
+        start: cursor.start,
+        stop: cursor.stop,
       };
     } else {
       // revert relevant state changes
-      vimState.cursorStartPosition = new Position(
-        smallestRange.start.line,
-        smallestRange.start.character,
-      );
-      vimState.cursorStopPosition = new Position(
-        smallestRange.stop.line,
-        smallestRange.stop.character,
-      );
       vimState.recordedState.operatorPositionDiff = undefined;
       return {
         start: smallestRange.start,
@@ -288,7 +266,8 @@ export class SelectInnerWord extends TextObject {
   override modes = [Mode.Normal, Mode.Visual];
   keys = ['i', 'w'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start: Position;
     let stop: Position;
     const currentChar = vimState.document.lineAt(position).text[position.character];
@@ -304,13 +283,10 @@ export class SelectInnerWord extends TextObject {
       stop = position.nextWordEnd(vimState.document, { inclusive: true });
     }
 
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor postion is before cursor start position, we are selecting words in reverser order.
         if (/\s/.test(currentChar)) {
           stop = position.prevWordEnd(vimState.document).getRight();
@@ -332,7 +308,8 @@ export class SelectInnerBigWord extends TextObject {
   override modes = [Mode.Normal, Mode.Visual];
   keys = ['i', 'W'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start: Position;
     let stop: Position;
     const currentChar = vimState.document.lineAt(position).text[position.character];
@@ -354,13 +331,10 @@ export class SelectInnerBigWord extends TextObject {
       });
     }
 
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor postion is before cursor start position, we are selecting words in reverser order.
         if (/\s/.test(currentChar)) {
           stop = position.prevWordEnd(vimState.document, { wordType: WordType.Big }).getRight();
@@ -381,14 +355,14 @@ export class SelectInnerBigWord extends TextObject {
 export class SelectSentence extends TextObject {
   keys = ['a', 's'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
     let start: Position;
     let stop: Position;
 
-    const currentSentenceBegin = position.getSentenceBegin({ forward: false });
+    const currentSentenceBegin = cursor.stop.getSentenceBegin({ forward: false });
     const currentSentenceNonWhitespaceEnd = currentSentenceBegin.getSentenceEnd();
 
-    if (currentSentenceNonWhitespaceEnd.isBefore(position)) {
+    if (currentSentenceNonWhitespaceEnd.isBefore(cursor.stop)) {
       // The cursor is on a trailing white space.
       start = currentSentenceNonWhitespaceEnd.getRight();
       stop = currentSentenceBegin.getSentenceBegin({ forward: true }).getSentenceEnd();
@@ -408,15 +382,12 @@ export class SelectSentence extends TextObject {
       }
     }
 
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor postion is before cursor start position, we are selecting sentences in reverser order.
-        if (currentSentenceNonWhitespaceEnd.isAfter(vimState.cursorStopPosition)) {
+        if (currentSentenceNonWhitespaceEnd.isAfter(cursor.stop)) {
           stop = currentSentenceBegin
             .getSentenceBegin({ forward: false })
             .getSentenceEnd()
@@ -438,14 +409,14 @@ export class SelectSentence extends TextObject {
 export class SelectInnerSentence extends TextObject {
   keys = ['i', 's'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
     let start: Position;
     let stop: Position;
 
-    const currentSentenceBegin = position.getSentenceBegin({ forward: false });
+    const currentSentenceBegin = cursor.stop.getSentenceBegin({ forward: false });
     const currentSentenceNonWhitespaceEnd = currentSentenceBegin.getSentenceEnd();
 
-    if (currentSentenceNonWhitespaceEnd.isBefore(position)) {
+    if (currentSentenceNonWhitespaceEnd.isBefore(cursor.stop)) {
       // The cursor is on a trailing white space.
       start = currentSentenceNonWhitespaceEnd.getRight();
       stop = currentSentenceBegin.getSentenceBegin({ forward: true }).getLeft();
@@ -454,15 +425,12 @@ export class SelectInnerSentence extends TextObject {
       stop = currentSentenceNonWhitespaceEnd;
     }
 
-    if (
-      vimState.currentMode === Mode.Visual &&
-      !vimState.cursorStopPosition.isEqual(vimState.cursorStartPosition)
-    ) {
-      start = vimState.cursorStartPosition;
+    if (vimState.currentMode === Mode.Visual && !cursor.stop.isEqual(cursor.start)) {
+      start = cursor.start;
 
-      if (vimState.cursorStopPosition.isBefore(vimState.cursorStartPosition)) {
+      if (cursor.stop.isBefore(cursor.start)) {
         // If current cursor postion is before cursor start position, we are selecting sentences in reverser order.
-        if (currentSentenceNonWhitespaceEnd.isAfter(vimState.cursorStopPosition)) {
+        if (currentSentenceNonWhitespaceEnd.isAfter(cursor.stop)) {
           stop = currentSentenceBegin;
         } else {
           stop = currentSentenceNonWhitespaceEnd.getRight();
@@ -481,7 +449,10 @@ export class SelectInnerSentence extends TextObject {
 export class SelectParagraph extends TextObject {
   keys = ['a', 'p'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<IMovement> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
 
     let start: Position;
@@ -521,7 +492,10 @@ export class SelectParagraph extends TextObject {
 export class SelectInnerParagraph extends TextObject {
   keys = ['i', 'p'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<IMovement> {
     vimState.currentRegisterMode = RegisterMode.LineWise;
 
     let start: Position;
@@ -566,7 +540,10 @@ export class SelectInnerParagraph extends TextObject {
 export class SelectEntire extends TextObject {
   keys = ['a', 'e'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<IMovement> {
     const range = TextEditor.getDocumentRange(vimState.document);
     return { start: range.start, stop: range.end };
   }
@@ -576,7 +553,10 @@ export class SelectEntire extends TextObject {
 export class SelectEntireIgnoringLeadingTrailing extends TextObject {
   keys = ['i', 'e'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(
+    { stop: position }: ReadonlyCursor,
+    vimState: VimState,
+  ): Promise<IMovement> {
     let start: Position = TextEditor.getDocumentBegin();
     let stop: Position = TextEditor.getDocumentEnd(vimState.document);
 
@@ -600,7 +580,8 @@ export class SelectEntireIgnoringLeadingTrailing extends TextObject {
 export class SelectAttrs extends TextObject {
   keys = ['a', 'r'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start = position;
     let stop = position;
 
@@ -622,7 +603,8 @@ export class SelectAttrs extends TextObject {
 export class SelectInnerAttrs extends TextObject {
   keys = ['i', 'r'];
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     let start = position;
     let stop = position;
 
@@ -646,7 +628,8 @@ abstract class IndentObjectMatch extends TextObject {
   protected includeLineAbove = false;
   protected includeLineBelow = false;
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     const isChangeOperator = vimState.recordedState.operator instanceof ChangeOperator;
     const firstValidLineNumber = IndentObjectMatch.findFirstValidLine(vimState.document, position);
     const firstValidLine = vimState.document.lineAt(firstValidLineNumber);
@@ -710,10 +693,10 @@ abstract class IndentObjectMatch extends TextObject {
   }
 
   public override async execActionForOperator(
-    position: Position,
+    cursor: ReadonlyCursor,
     vimState: VimState,
   ): Promise<IMovement> {
-    return this.execAction(position, vimState);
+    return this.execAction(cursor, vimState);
   }
 
   /**
@@ -816,8 +799,9 @@ abstract class SelectArgument extends TextObject {
   //     locations for most consistent behaviour, especially in case of
   //     multi-line statements.
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
-    const failure = failedMovement(vimState);
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
+    const failure = failedMovement(cursor);
 
     let leftSearchStartPosition = position;
     let rightSearchStartPosition = position;

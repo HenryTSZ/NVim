@@ -1,9 +1,10 @@
+import { Position } from 'vscode';
+import { ReadonlyCursor } from '../../../common/motion/cursor';
+import { isVisualMode } from '../../../mode/mode';
+import { VimState } from '../../../state/vimState';
 import { TextObject } from '../../../textobject/textobject';
 import { RegisterAction } from '../../base';
-import { VimState } from '../../../state/vimState';
 import { failedMovement, IMovement } from '../../baseMotion';
-import { Position } from 'vscode';
-import { isVisualMode } from '../../../mode/mode';
 import { separatorObjectsEnabled } from './targetsConfig';
 
 abstract class SeparatorTextObjectMovement extends TextObject {
@@ -18,10 +19,11 @@ abstract class SeparatorTextObjectMovement extends TextObject {
     return super.couldActionApply(vimState, keysPressed) && separatorObjectsEnabled();
   }
 
-  public async execAction(position: Position, vimState: VimState): Promise<IMovement> {
+  public async execAction(cursor: ReadonlyCursor, vimState: VimState): Promise<IMovement> {
+    const position = cursor.stop;
     const res = this.matchSeparators(position, vimState);
     if (res === undefined) {
-      return failedMovement(vimState);
+      return failedMovement(cursor);
     }
 
     let { start, stop } = res;

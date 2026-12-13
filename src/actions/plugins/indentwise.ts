@@ -1,9 +1,8 @@
-import { VimState } from '../../state/vimState';
-import { configuration } from './../../configuration/configuration';
-import { RegisterAction } from './../base';
-import { BaseMovement, IMovement } from '../baseMotion';
 import { Position } from 'vscode';
-import { TextDocument } from 'vscode';
+import { ReadonlyCursor } from '../../common/motion/cursor';
+import { VimState } from '../../state/vimState';
+import { BaseMovement, IMovement } from '../baseMotion';
+import { RegisterAction } from './../base';
 
 function getIndentDepth(line: string): number {
   const match = line.match(/^\s*/);
@@ -17,14 +16,15 @@ abstract class IndentwiseNextBase extends BaseMovement {
   override isJump = true;
   abstract isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean;
   abstract setRepeatActions(vimState: VimState): void;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       this.setRepeatActions(vimState);
     }
@@ -57,17 +57,17 @@ export class IndentwiseNextLesserIndent extends IndentwiseNextBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwiseNextLesserIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwisePreviousLesserIndent(
       this.keysPressed,
-      true
+      true,
     );
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation < cursorLineIndentation;
   }
@@ -80,17 +80,17 @@ export class IndentwiseNextEqualIndent extends IndentwiseNextBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwiseNextEqualIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwisePreviousEqualIndent(
       this.keysPressed,
-      true
+      true,
     );
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation === cursorLineIndentation;
   }
@@ -103,17 +103,17 @@ export class IndentwiseNextGreaterIndent extends IndentwiseNextBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwiseNextGreaterIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwisePreviousGreaterIndent(
       this.keysPressed,
-      true
+      true,
     );
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation > cursorLineIndentation;
   }
@@ -123,14 +123,15 @@ abstract class IndentwisePreviousBase extends BaseMovement {
   override isJump = true;
   abstract isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean;
   abstract setRepeatActions(vimState: VimState): void;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       this.setRepeatActions(vimState);
     }
@@ -162,14 +163,14 @@ export class IndentwisePreviousLesserIndent extends IndentwisePreviousBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwisePreviousLesserIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwiseNextLesserIndent(this.keysPressed, true);
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation < cursorLineIndentation;
   }
@@ -182,14 +183,14 @@ export class IndentwisePreviousEqualIndent extends IndentwisePreviousBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwisePreviousEqualIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwiseNextEqualIndent(this.keysPressed, true);
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation === cursorLineIndentation;
   }
@@ -202,14 +203,14 @@ export class IndentwisePreviousGreaterIndent extends IndentwisePreviousBase {
   override setRepeatActions(vimState: VimState): void {
     vimState.lastSemicolonRepeatableMovement = new IndentwisePreviousGreaterIndent(
       this.keysPressed,
-      true
+      true,
     );
     vimState.lastCommaRepeatableMovement = new IndentwiseNextGreaterIndent(this.keysPressed, true);
   }
 
   override isDesiredIndentLevel(
     currentLineIndentation: number,
-    cursorLineIndentation: number
+    cursorLineIndentation: number,
   ): boolean {
     return currentLineIndentation > cursorLineIndentation;
   }
@@ -232,17 +233,18 @@ export class IndentwiseNextAbsoluteIndent extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       vimState.lastSemicolonRepeatableMovement = new IndentwiseNextAbsoluteIndent(
         this.keysPressed,
-        true
+        true,
       );
       vimState.lastCommaRepeatableMovement = new IndentwisePreviousAbsoluteIndent(
         this.keysPressed,
-        true
+        true,
       );
     }
 
@@ -288,17 +290,18 @@ export class IndentwisePreviousAbsoluteIndent extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       vimState.lastSemicolonRepeatableMovement = new IndentwisePreviousAbsoluteIndent(
         this.keysPressed,
-        true
+        true,
       );
       vimState.lastCommaRepeatableMovement = new IndentwiseNextAbsoluteIndent(
         this.keysPressed,
-        true
+        true,
       );
     }
 
@@ -333,17 +336,18 @@ export class IndentwiseBlockScopeBoundaryEnd extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       vimState.lastSemicolonRepeatableMovement = new IndentwiseBlockScopeBoundaryEnd(
         this.keysPressed,
-        true
+        true,
       );
       vimState.lastCommaRepeatableMovement = new IndentwiseBlockScopeBoundaryBegin(
         this.keysPressed,
-        true
+        true,
       );
     }
 
@@ -395,17 +399,18 @@ export class IndentwiseBlockScopeBoundaryBegin extends BaseMovement {
   override isJump = true;
 
   public override async execAction(
-    position: Position,
-    vimState: VimState
+    cursor: ReadonlyCursor,
+    vimState: VimState,
   ): Promise<Position | IMovement> {
+    const position = cursor.stop;
     if (!this.isRepeat) {
       vimState.lastSemicolonRepeatableMovement = new IndentwiseBlockScopeBoundaryBegin(
         this.keysPressed,
-        true
+        true,
       );
       vimState.lastCommaRepeatableMovement = new IndentwiseBlockScopeBoundaryEnd(
         this.keysPressed,
-        true
+        true,
       );
     }
 
